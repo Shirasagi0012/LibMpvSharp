@@ -1,0 +1,19 @@
+# Build and test output
+[Bb]in/
+[Oo]bj/
+[Tt]est[Rr]esults/
+/artifacts/
+*.binlog
+*.nupkg
+*.snupkg
+
+# Local IDE settings
+.vs/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+
+# Python tool caches
+__pycache__/
+*.pyc
