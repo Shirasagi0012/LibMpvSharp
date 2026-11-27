@@ -3,7 +3,7 @@ using LibMpv.Interop;
 
 namespace LibMpvSharp;
 
-public sealed unsafe class SafeMpvHandle : SafeHandle
+internal sealed unsafe class SafeMpvHandle : SafeHandle
 {
     private readonly bool _terminateOnDestroy;
     public override bool IsInvalid => handle == IntPtr.Zero;

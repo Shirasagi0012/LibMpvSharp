@@ -1,19 +1,34 @@
-﻿namespace LibMpvSharp;
+﻿using LibMpv.Interop;
+
+namespace LibMpvSharp;
 
 public interface IMpvEventDispatcher
 {
+    /// <summary>
+    /// Posts <paramref name="callback"/> to run asynchronously on the target execution context.
+    /// Implementations must be thread-safe, non-blocking, and must never invoke <paramref name="callback"/> synchronously inline.
+    /// Return <see langword="false"/> if the target dispatcher has shut down.
+    /// </summary>
     bool TryPost(Action callback);
 }
 
-public sealed class SynchronizationContextMpvEventDispatcher(SynchronizationContext ctx) : IMpvEventDispatcher
+public sealed class SynchronizationContextMpvEventDispatcher : IMpvEventDispatcher
 {
+    private readonly SynchronizationContext _context;
+
+    public SynchronizationContextMpvEventDispatcher(SynchronizationContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        _context = context;
+    }
+
     public bool TryPost(Action callback)
     {
         ArgumentNullException.ThrowIfNull(callback);
-        
+
         try
         {
-            ctx.Post(static state => ((Action)state!)(), callback);
+            _context.Post(static state => ((Action)state!)(), callback);
             return true;
         }
         catch (ObjectDisposedException)
@@ -31,10 +46,21 @@ public sealed class ThreadPoolMpvEventDispatcher : IMpvEventDispatcher
 {
     public static ThreadPoolMpvEventDispatcher Shared { get; } = new();
 
-    public bool TryPost(Action callback) =>
-        ThreadPool.UnsafeQueueUserWorkItem(static cb => cb(), callback, preferLocal: false);
+    public bool TryPost(Action callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        return ThreadPool.UnsafeQueueUserWorkItem(static work => work(), callback, preferLocal: false);
+    }
 }
 
-public interface IMpvEventPump
+internal interface IMpvRawEventSink
 {
+    unsafe void OnEvent(mpv_event* rawEvent);
+    void OnUnhandledException(Exception exception);
+}
+
+internal interface IMpvEventPump : IDisposable
+{
+    void Start();
+    void Stop();
 }

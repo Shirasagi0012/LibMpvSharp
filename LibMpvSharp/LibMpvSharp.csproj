@@ -9,4 +9,8 @@
     <ProjectReference Include="../LibMpv.Interop/LibMpv.Interop.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="LibMpvSharp.Tests" />
+  </ItemGroup>
+
 </Project>
