@@ -10,6 +10,25 @@ internal sealed unsafe class SafeMpvHandle : SafeHandle
 
     public Lease Acquire() => new(this);
 
+    internal bool TryAddRef()
+    {
+        if (IsClosed || IsInvalid)
+            return false;
+
+        bool addedRef = false;
+        try
+        {
+            DangerousAddRef(ref addedRef);
+            return addedRef;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
+    internal void ReleaseRef() => DangerousRelease();
+
     public bool TryAcquire(out Lease lease)
     {
         if (IsClosed || IsInvalid)

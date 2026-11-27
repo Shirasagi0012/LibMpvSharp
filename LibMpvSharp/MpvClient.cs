@@ -18,6 +18,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
     private readonly ConcurrentDictionary<ulong, IMpvPropertyObserver> _propertyObservers = new();
 
     private int _lifecycleState = StateCreated;
+    private int _hasActiveRenderContext;
     private bool _requestsClosed;
     private long _nextUserData;
 
