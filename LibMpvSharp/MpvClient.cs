@@ -10,17 +10,28 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
     private const int StateDisposed = 2;
 
     private readonly SafeMpvHandle _handle;
+    private readonly MpvCoreResourceTracker _coreTracker;
     private readonly IMpvEventPump _pump;
     private readonly ManualMpvEventPump? _manualPump;
     private readonly Lock _lifecycleLock = new();
     private readonly Lock _requestLock = new();
     private readonly ConcurrentDictionary<ulong, IPendingMpvRequest> _pendingRequests = new();
     private readonly ConcurrentDictionary<ulong, IMpvPropertyObserver> _propertyObservers = new();
+    private readonly ConcurrentDictionary<ulong, IMpvHookHandler> _hookHandlers = new();
 
     private int _lifecycleState = StateCreated;
-    private int _hasActiveRenderContext;
     private bool _requestsClosed;
     private long _nextUserData;
+
+    public static Version BindingApiVersion { get; } = new(
+        (int)(NativeMethods.MPV_CLIENT_API_VERSION >> 16),
+        (int)(NativeMethods.MPV_CLIENT_API_VERSION & 0xFFFF));
+
+    public static Version GetClientApiVersion()
+    {
+        ulong raw = NativeMethods.mpv_client_api_version().Value;
+        return new Version((int)(raw >> 16), (int)(raw & 0xFFFF));
+    }
 
     public MpvClient(MpvClientOptions? options = null)
     {
@@ -31,40 +42,71 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         if (raw is null)
             throw new InvalidOperationException("mpv_create returned null. Verify native libmpv initialization and LC_NUMERIC.");
 
-        _handle = new SafeMpvHandle(raw, terminateOnDestroy: true);
+        _coreTracker = new MpvCoreResourceTracker();
+        _handle = new SafeMpvHandle(raw, terminateOnDestroy: true, _coreTracker);
         EventPumpMode = options.EventPumpMode;
 
         try
         {
-            var router = new MpvEventRouter(this);
-            switch (options.EventPumpMode)
-            {
-                case MpvEventPumpMode.Wakeup:
-                    _pump = new WakeupMpvEventPump(
-                        _handle,
-                        options.EventDispatcher ?? ThreadPoolMpvEventDispatcher.Shared,
-                        router);
-                    break;
-
-                case MpvEventPumpMode.DedicatedThread:
-                    _pump = options.DedicatedThreadName is null
-                        ? new DedicatedThreadMpvEventPump(_handle, router)
-                        : new DedicatedThreadMpvEventPump(_handle, router, options.DedicatedThreadName);
-                    break;
-
-                case MpvEventPumpMode.Manual:
-                    _manualPump = new ManualMpvEventPump(_handle, router);
-                    _pump = _manualPump;
-                    break;
-
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(options), options.EventPumpMode, "Unsupported event pump mode.");
-            }
+            (_pump, _manualPump) = CreateEventPump(options);
         }
         catch
         {
             _handle.Dispose();
             throw;
+        }
+    }
+
+    private MpvClient(
+        mpv_handle* rawHandle,
+        MpvCoreResourceTracker coreTracker,
+        bool isWeakClient,
+        MpvClientOptions options)
+    {
+        _coreTracker = coreTracker;
+        _handle = new SafeMpvHandle(rawHandle, terminateOnDestroy: false, coreTracker);
+        IsWeakClient = isWeakClient;
+        EventPumpMode = options.EventPumpMode;
+
+        try
+        {
+            (_pump, _manualPump) = CreateEventPump(options);
+            Volatile.Write(ref _lifecycleState, StateInitialized);
+            _pump.Start();
+        }
+        catch
+        {
+            _pump?.Dispose();
+            _handle.Dispose();
+            throw;
+        }
+    }
+
+    private (IMpvEventPump Pump, ManualMpvEventPump? ManualPump) CreateEventPump(MpvClientOptions options)
+    {
+        var router = new MpvEventRouter(this);
+        switch (options.EventPumpMode)
+        {
+            case MpvEventPumpMode.Wakeup:
+                return (
+                    new WakeupMpvEventPump(
+                        _handle,
+                        options.EventDispatcher ?? ThreadPoolMpvEventDispatcher.Shared,
+                        router),
+                    null);
+
+            case MpvEventPumpMode.DedicatedThread:
+                IMpvEventPump dedicatedPump = options.DedicatedThreadName is null
+                    ? new DedicatedThreadMpvEventPump(_handle, router)
+                    : new DedicatedThreadMpvEventPump(_handle, router, options.DedicatedThreadName);
+                return (dedicatedPump, null);
+
+            case MpvEventPumpMode.Manual:
+                var manualPump = new ManualMpvEventPump(_handle, router);
+                return (manualPump, manualPump);
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(options), options.EventPumpMode, "Unsupported event pump mode.");
         }
     }
 
@@ -89,6 +131,8 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
     public bool IsInitialized => Volatile.Read(ref _lifecycleState) == StateInitialized;
 
     public bool IsDisposed => Volatile.Read(ref _lifecycleState) == StateDisposed;
+
+    public bool IsWeakClient { get; }
 
     public MpvEventPumpMode EventPumpMode { get; }
 
@@ -257,6 +301,63 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         MpvException.ThrowIfFailed(rc, nameof(RequestEvent));
     }
 
+    public void LoadConfigFile(string filePath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(filePath);
+
+        using SafeMpvHandle.Lease lease = AcquireActiveHandle();
+        using var pathBuf = new MpvMarshaling.Utf8CString(filePath, stackalloc byte[256]);
+
+        fixed (byte* pathPtr = pathBuf.Span)
+        {
+            int rc = NativeMethods.mpv_load_config_file(lease.Pointer, (sbyte*)pathPtr);
+            MpvException.ThrowIfFailed(rc, $"LoadConfigFile('{filePath}')");
+        }
+    }
+
+    public MpvClient CreateClient(string? name = null, MpvClientOptions? options = null) =>
+        CreateChildClientCore(name, isWeak: false, options);
+
+    public MpvClient CreateWeakClient(string? name = null, MpvClientOptions? options = null) =>
+        CreateChildClientCore(name, isWeak: true, options);
+
+    private MpvClient CreateChildClientCore(string? name, bool isWeak, MpvClientOptions? options)
+    {
+        options ??= new MpvClientOptions();
+        options.Validate();
+
+        int state = Volatile.Read(ref _lifecycleState);
+        ObjectDisposedException.ThrowIf(state == StateDisposed, this);
+        if (state != StateInitialized)
+            throw new InvalidOperationException("MpvClient must be initialized before creating a child client.");
+
+        using SafeMpvHandle.Lease lease = AcquireActiveHandle();
+        mpv_handle* childRaw;
+
+        if (name is null)
+        {
+            childRaw = isWeak
+                ? NativeMethods.mpv_create_weak_client(lease.Pointer, null)
+                : NativeMethods.mpv_create_client(lease.Pointer, null);
+        }
+        else
+        {
+            using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[128]);
+            fixed (byte* namePtr = nameBuf.Span)
+            {
+                childRaw = isWeak
+                    ? NativeMethods.mpv_create_weak_client(lease.Pointer, (sbyte*)namePtr)
+                    : NativeMethods.mpv_create_client(lease.Pointer, (sbyte*)namePtr);
+            }
+        }
+
+        if (childRaw is null)
+            throw new InvalidOperationException("Failed to create child mpv client handle.");
+
+        _coreTracker.AddHandle();
+        return new MpvClient(childRaw, _coreTracker, isWeak, options);
+    }
+
     public void Dispose()
     {
         if (!BeginDispose())
@@ -265,6 +366,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         _pump.Dispose();
         FailAllPendingRequests(new ObjectDisposedException(nameof(MpvClient)));
         _propertyObservers.Clear();
+        _hookHandlers.Clear();
         _handle.Dispose();
     }
 
@@ -277,6 +379,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         {
             FailAllPendingRequests(new ObjectDisposedException(nameof(MpvClient)));
             _propertyObservers.Clear();
+            _hookHandlers.Clear();
 
             return new ValueTask(Task.Run(() =>
             {
@@ -288,6 +391,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         _pump.Dispose();
         FailAllPendingRequests(new ObjectDisposedException(nameof(MpvClient)));
         _propertyObservers.Clear();
+        _hookHandlers.Clear();
 
         return new ValueTask(Task.Run(_handle.Dispose));
     }
@@ -435,6 +539,10 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
 
             case mpv_event_id.MPV_EVENT_CLIENT_MESSAGE:
                 RaiseClientMessage(rawEvent);
+                break;
+
+            case mpv_event_id.MPV_EVENT_HOOK:
+                DispatchHook(rawEvent);
                 break;
         }
 

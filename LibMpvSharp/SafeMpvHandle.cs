@@ -1,11 +1,42 @@
-﻿using System.Runtime.InteropServices;
+﻿using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using LibMpv.Interop;
 
 namespace LibMpvSharp;
 
+internal sealed class MpvCoreResourceTracker
+{
+    private readonly ConcurrentBag<GCHandle> _coreLifetimeHandles = [];
+    private int _activeHandles = 1;
+    private int _hasActiveRenderContext;
+
+    public void AddHandle() => Interlocked.Increment(ref _activeHandles);
+
+    public void TrackCoreLifetimeHandle(GCHandle handle) => _coreLifetimeHandles.Add(handle);
+
+    public bool TryAcquireRenderContextSlot() =>
+        Interlocked.CompareExchange(ref _hasActiveRenderContext, 1, 0) == 0;
+
+    public void ReleaseRenderContextSlot() =>
+        Volatile.Write(ref _hasActiveRenderContext, 0);
+
+    public void ReleaseHandle()
+    {
+        if (Interlocked.Decrement(ref _activeHandles) != 0)
+            return;
+
+        while (_coreLifetimeHandles.TryTake(out GCHandle handle))
+        {
+            if (handle.IsAllocated)
+                handle.Free();
+        }
+    }
+}
+
 internal sealed unsafe class SafeMpvHandle : SafeHandle
 {
     private readonly bool _terminateOnDestroy;
+    private readonly MpvCoreResourceTracker? _coreTracker;
     public override bool IsInvalid => handle == IntPtr.Zero;
 
     public Lease Acquire() => new(this);
@@ -49,10 +80,12 @@ internal sealed unsafe class SafeMpvHandle : SafeHandle
         }
     }
 
-    internal SafeMpvHandle(mpv_handle* handle, bool terminateOnDestroy) : base(invalidHandleValue: IntPtr.Zero, ownsHandle: true)
+    internal SafeMpvHandle(mpv_handle* handle, bool terminateOnDestroy, MpvCoreResourceTracker? coreTracker = null)
+        : base(invalidHandleValue: IntPtr.Zero, ownsHandle: true)
     {
         ArgumentNullException.ThrowIfNull(handle);
         _terminateOnDestroy = terminateOnDestroy;
+        _coreTracker = coreTracker;
         SetHandle((nint)handle);
     }
 
@@ -61,10 +94,17 @@ internal sealed unsafe class SafeMpvHandle : SafeHandle
         var ctx = (mpv_handle*)handle;
         handle = IntPtr.Zero;
 
-        if (_terminateOnDestroy)
-            NativeMethods.mpv_terminate_destroy(ctx);
-        else
-            NativeMethods.mpv_destroy(ctx);
+        try
+        {
+            if (_terminateOnDestroy)
+                NativeMethods.mpv_terminate_destroy(ctx);
+            else
+                NativeMethods.mpv_destroy(ctx);
+        }
+        finally
+        {
+            _coreTracker?.ReleaseHandle();
+        }
 
         return true;
     }

@@ -1,0 +1,278 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using LibMpv.Interop;
+
+namespace LibMpvSharp;
+
+public interface IMpvCustomStream : IDisposable
+{
+    /// <summary>
+    /// Reads up to <paramref name="buffer"/> bytes into the provided span.
+    /// Return a positive count of bytes read, <c>0</c> on EOF, or a negative value on error.
+    /// </summary>
+    long Read(Span<byte> buffer);
+
+    bool CanSeek { get; }
+
+    /// <summary>
+    /// Seeks to the given absolute byte offset. Return the resulting stream offset,
+    /// or a negative value on error / unsupported seek.
+    /// </summary>
+    long Seek(long offset);
+
+    /// <summary>
+    /// Total stream size in bytes, or <see langword="null"/> if unknown.
+    /// </summary>
+    long? Size { get; }
+
+    /// <summary>
+    /// Called from a separate thread to interrupt an in-flight <see cref="Read"/> or <see cref="Seek"/>.
+    /// Implementations must be thread-safe and non-blocking.
+    /// </summary>
+    void Cancel();
+}
+
+internal sealed class ManagedStreamAdapter : IMpvCustomStream
+{
+    private readonly Stream _stream;
+    private readonly bool _leaveOpen;
+    private int _canceled;
+    private int _disposed;
+
+    public ManagedStreamAdapter(Stream stream, bool leaveOpen)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!stream.CanRead)
+            throw new ArgumentException("Stream must be readable.", nameof(stream));
+
+        _stream = stream;
+        _leaveOpen = leaveOpen;
+    }
+
+    public bool CanSeek => Volatile.Read(ref _disposed) == 0 && _stream.CanSeek;
+
+    public long? Size
+    {
+        get
+        {
+            if (Volatile.Read(ref _disposed) != 0 || !_stream.CanSeek)
+                return null;
+
+            try
+            {
+                return _stream.Length;
+            }
+            catch (NotSupportedException)
+            {
+                return null;
+            }
+            catch (ObjectDisposedException)
+            {
+                return null;
+            }
+        }
+    }
+
+    public long Read(Span<byte> buffer)
+    {
+        if (Volatile.Read(ref _canceled) != 0 || Volatile.Read(ref _disposed) != 0)
+            return -1;
+
+        return _stream.Read(buffer);
+    }
+
+    public long Seek(long offset)
+    {
+        if (Volatile.Read(ref _canceled) != 0 || Volatile.Read(ref _disposed) != 0)
+            return (long)mpv_error.MPV_ERROR_GENERIC;
+
+        if (!_stream.CanSeek)
+            return (long)mpv_error.MPV_ERROR_UNSUPPORTED;
+
+        return _stream.Seek(offset, SeekOrigin.Begin);
+    }
+
+    public void Cancel() => Volatile.Write(ref _canceled, 1);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        if (!_leaveOpen)
+            _stream.Dispose();
+    }
+}
+
+internal static unsafe class MpvStreamCallbackBridge
+{
+    private static readonly ConcurrentDictionary<long, StreamInstance> ActiveStreams = new();
+    private static long s_nextStreamId;
+
+    internal sealed class ProtocolRegistration(Func<string, IMpvCustomStream?> openFactory)
+    {
+        public IMpvCustomStream? Open(string uri) => openFactory(uri);
+    }
+
+    private sealed class StreamInstance(IMpvCustomStream stream)
+    {
+        private readonly Lock _stateLock = new();
+        private bool _closed;
+
+        public bool CanSeek => stream.CanSeek;
+
+        public bool HasSize => stream.Size.HasValue;
+
+        public long Read(Span<byte> buffer) => stream.Read(buffer);
+
+        public long Seek(long offset) => stream.Seek(offset);
+
+        public long GetSize() => stream.Size ?? (long)mpv_error.MPV_ERROR_UNSUPPORTED;
+
+        public void Cancel()
+        {
+            lock (_stateLock)
+            {
+                if (_closed)
+                    return;
+
+                stream.Cancel();
+            }
+        }
+
+        public void Close()
+        {
+            lock (_stateLock)
+            {
+                if (_closed)
+                    return;
+
+                _closed = true;
+            }
+
+            stream.Dispose();
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    public static int OnNativeOpen(void* userData, sbyte* uriPtr, mpv_stream_cb_info* info)
+    {
+        try
+        {
+            if (userData is null || info is null)
+                return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
+
+            var regHandle = GCHandle.FromIntPtr((nint)userData);
+            if (regHandle.Target is not ProtocolRegistration registration)
+                return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
+
+            string uri = MpvMarshaling.DecodeUtf8(uriPtr);
+            IMpvCustomStream? customStream = registration.Open(uri);
+            if (customStream is null)
+                return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
+
+            var instance = new StreamInstance(customStream);
+            long streamId = Interlocked.Increment(ref s_nextStreamId);
+            if (!ActiveStreams.TryAdd(streamId, instance))
+            {
+                instance.Close();
+                return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
+            }
+
+            info->cookie = (void*)streamId;
+            info->read_fn = &OnNativeRead;
+            info->seek_fn = instance.CanSeek ? &OnNativeSeek : null;
+            info->size_fn = instance.HasSize ? &OnNativeSize : null;
+            info->close_fn = &OnNativeClose;
+            info->cancel_fn = &OnNativeCancel;
+            return 0;
+        }
+        catch
+        {
+            return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static long OnNativeRead(void* cookie, sbyte* buffer, ulong nbytes)
+    {
+        try
+        {
+            if (!ActiveStreams.TryGetValue((long)cookie, out StreamInstance? instance))
+                return -1;
+
+            if (nbytes == 0)
+                return 0;
+
+            int count = (int)Math.Min(nbytes, int.MaxValue);
+            return instance.Read(new Span<byte>(buffer, count));
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static long OnNativeSeek(void* cookie, long offset)
+    {
+        try
+        {
+            if (!ActiveStreams.TryGetValue((long)cookie, out StreamInstance? instance))
+                return (long)mpv_error.MPV_ERROR_GENERIC;
+
+            return instance.Seek(offset);
+        }
+        catch (NotSupportedException)
+        {
+            return (long)mpv_error.MPV_ERROR_UNSUPPORTED;
+        }
+        catch
+        {
+            return (long)mpv_error.MPV_ERROR_GENERIC;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static long OnNativeSize(void* cookie)
+    {
+        try
+        {
+            if (!ActiveStreams.TryGetValue((long)cookie, out StreamInstance? instance))
+                return (long)mpv_error.MPV_ERROR_UNSUPPORTED;
+
+            return instance.GetSize();
+        }
+        catch
+        {
+            return (long)mpv_error.MPV_ERROR_UNSUPPORTED;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnNativeClose(void* cookie)
+    {
+        try
+        {
+            if (ActiveStreams.TryRemove((long)cookie, out StreamInstance? instance))
+                instance.Close();
+        }
+        catch
+        {
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnNativeCancel(void* cookie)
+    {
+        try
+        {
+            if (ActiveStreams.TryGetValue((long)cookie, out StreamInstance? instance))
+                instance.Cancel();
+        }
+        catch
+        {
+        }
+    }
+}

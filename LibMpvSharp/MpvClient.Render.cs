@@ -212,7 +212,7 @@ public sealed unsafe partial class MpvClient
         }
     }
 
-    internal void ReleaseRenderContextSlot() => Volatile.Write(ref _hasActiveRenderContext, 0);
+    internal void ReleaseRenderContextSlot() => _coreTracker.ReleaseRenderContextSlot();
 
     private void AcquireRenderContextSlotAndHandleRef()
     {
@@ -222,8 +222,8 @@ public sealed unsafe partial class MpvClient
         if (state != StateInitialized)
             throw new InvalidOperationException("MpvClient must be initialized before creating a render context.");
 
-        if (Interlocked.CompareExchange(ref _hasActiveRenderContext, 1, 0) != 0)
-            throw new InvalidOperationException("Only one active MpvRenderContext is allowed per MpvClient.");
+        if (!_coreTracker.TryAcquireRenderContextSlot())
+            throw new InvalidOperationException("Only one active MpvRenderContext is allowed per mpv core.");
 
         if (!_handle.TryAddRef())
         {
