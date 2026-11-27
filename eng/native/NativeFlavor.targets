@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <_LibMpvSharpUsesGPL Condition="$(MSBuildThisFileName.StartsWith('LibMpvSharp.Native.GPL'))">true</_LibMpvSharpUsesGPL>
+    <_LibMpvSharpUsesLGPL Condition="$(MSBuildThisFileName.StartsWith('LibMpvSharp.Native.LGPL'))">true</_LibMpvSharpUsesLGPL>
+  </PropertyGroup>
+  <Target Name="CheckLibMpvSharpNativeFlavor" BeforeTargets="PrepareForBuild"
+          Condition="'$(_LibMpvSharpUsesGPL)' == 'true' and '$(_LibMpvSharpUsesLGPL)' == 'true'">
+    <Error Text="Both GPL and LGPL LibMpvSharp native packages are referenced. Select one native flavor for this project." />
+  </Target>
+</Project>

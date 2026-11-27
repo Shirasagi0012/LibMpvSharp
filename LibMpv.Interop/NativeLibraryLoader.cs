@@ -9,6 +9,19 @@ internal static class NativeLibraryLoader
 {
     private static readonly Lock LoadLock = new();
     private static nint _handle;
+    private static string? _libraryPath;
+
+    internal static void SetPath(string libraryPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(libraryPath);
+        lock (LoadLock)
+        {
+            if (_handle != 0)
+                throw new InvalidOperationException("libmpv has already been loaded.");
+
+            _libraryPath = Path.GetFullPath(libraryPath);
+        }
+    }
 
     [SuppressMessage("Usage", "CA2255", Justification = "Register the resolver before any generated P/Invoke runs.")]
     [ModuleInitializer]
@@ -28,11 +41,20 @@ internal static class NativeLibraryLoader
         {
             if (_handle == 0)
             {
-                _handle = NativeLibrary.Load(GetLibraryFileName(), assembly, searchPath);
+                _handle = _libraryPath is null
+                    ? LoadDefault(assembly, searchPath)
+                    : NativeLibrary.Load(_libraryPath);
             }
 
             return _handle;
         }
+    }
+
+    private static nint LoadDefault(Assembly assembly, DllImportSearchPath? searchPath)
+    {
+        string name = GetLibraryFileName();
+        string staged = Path.Combine(AppContext.BaseDirectory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native", name);
+        return File.Exists(staged) ? NativeLibrary.Load(staged) : NativeLibrary.Load(name, assembly, searchPath);
     }
 
     private static string GetLibraryFileName()

@@ -1,0 +1,33 @@
+<Project>
+  <PropertyGroup>
+    <MpvNativeFlavor Condition="'$(MpvNativeFlavor)' == ''">LGPL</MpvNativeFlavor>
+    <MpvNativeRid Condition="'$(MpvNativeRid)' == ''">$(RuntimeIdentifier)</MpvNativeRid>
+    <MpvNativeRid Condition="'$(MpvNativeRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</MpvNativeRid>
+    <MpvNativeVersion Condition="'$(MpvNativeVersion)' == ''">0.42.1-dev.232.g1eab28e7b.1</MpvNativeVersion>
+    <_MpvArtifacts>$(MSBuildThisFileDirectory)../../artifacts</_MpvArtifacts>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(UseNativeNuGet)' == 'true' and Exists('$(_MpvArtifacts)/packages')">
+    <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(_MpvArtifacts)/packages</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UseNativeNuGet)' == 'true'">
+    <PackageReference Include="LibMpvSharp.Native.$(MpvNativeFlavor).$(MpvNativeRid)" Version="[$(MpvNativeVersion)]" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(UseNativeNuGet)' != 'true'">
+    <_MpvStage>$(_MpvArtifacts)/native/$(MpvNativeFlavor.ToUpperInvariant())/$(MpvNativeRid)</_MpvStage>
+    <_MpvStage Condition="'$(MpvNativeRid)' == 'win-x64' and !Exists('$(_MpvStage)/libmpv-2.dll') and Exists('$(_MpvArtifacts)/libmpv-ci/libmpv-2.dll')">$(_MpvArtifacts)/libmpv-ci</_MpvStage>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UseNativeNuGet)' != 'true'">
+    <None Include="$(_MpvStage)/*" Exclude="$(_MpvStage)/LICENSE.*;$(_MpvStage)/NOTICE.txt;$(_MpvStage)/provenance.json;$(_MpvStage)/*.a"
+          Link="runtimes/$(MpvNativeRid)/native/%(Filename)%(Extension)"
+          CopyToOutputDirectory="IfDifferent" CopyToPublishDirectory="IfDifferent" />
+  </ItemGroup>
+  <Target Name="CheckLocalLibMpv" BeforeTargets="PrepareForBuild"
+          Condition="'$(UseNativeNuGet)' != 'true' and $(MpvNativeRid.StartsWith('win-'))">
+    <Message Condition="'$(_MpvStage)' == '$(_MpvArtifacts)/libmpv-ci'" Importance="high"
+             Text="Using the legacy artifacts/libmpv-ci runtime for local development. See its LICENSE file for the actual flavor." />
+    <Warning Condition="!Exists('$(_MpvStage)/libmpv-2.dll')"
+             Text="Missing libmpv for $(MpvNativeRid). Run python eng/native/prepare.py fetch --flavor $(MpvNativeFlavor) --rid $(MpvNativeRid)." />
+  </Target>
+</Project>

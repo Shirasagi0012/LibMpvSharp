@@ -1,0 +1,150 @@
+name: Pack NuGet packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Managed package version
+        required: true
+        type: string
+      native_version:
+        description: Native package version (defaults to native.lock.json)
+        type: string
+      flavors:
+        description: Native flavors to pack and test
+        type: choice
+        default: all
+        options: [all, lgpl, gpl]
+      mirror_base_url:
+        description: Optional mirror serving the locked <artifact-id>.zip files
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.select.outputs.version }}
+      flavors: ${{ steps.select.outputs.flavors }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - id: select
+        name: Select native version and test matrix
+        env:
+          NATIVE_VERSION: ${{ inputs.native_version }}
+          FLAVORS: ${{ inputs.flavors }}
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          lock = json.loads(Path("eng/native/native.lock.json").read_text())
+          version = os.environ["NATIVE_VERSION"] or lock["version"]
+          flavors = os.environ["FLAVORS"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"version={version}", file=output)
+              print("flavors=" + json.dumps(["LGPL", "GPL"] if flavors == "all" else [flavors.upper()]), file=output)
+      - name: Fetch and pack locked upstream builds
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FLAVORS: ${{ inputs.flavors }}
+          MIRROR: ${{ inputs.mirror_base_url }}
+          NATIVE_VERSION: ${{ steps.select.outputs.version }}
+        run: |
+          python eng/native/prepare.py fetch --flavor "$FLAVORS" --mirror-base-url "$MIRROR"
+          python eng/native/prepare.py pack --flavor "$FLAVORS" --version "$NATIVE_VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-feed
+          path: artifacts/packages/*.nupkg
+          compression-level: 0
+          if-no-files-found: error
+
+  verify:
+    needs: native
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: ${{ fromJSON(needs.native.outputs.flavors) }}
+    env:
+      UseNativeNuGet: 'true'
+      MpvNativeFlavor: ${{ matrix.flavor }}
+      MpvNativeVersion: ${{ needs.native.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-feed
+          path: artifacts/packages
+      - name: Run tests against the local feed
+        run: dotnet test LibMpvSharp.slnx -p:UseNativeNuGet=true
+      - name: Verify RID publish
+        run: |
+          dotnet publish tests/LibMpvSharp.Tests -r win-x64 --no-self-contained -o artifacts/publish
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $lock = Get-Content eng/native/native.lock.json -Raw | ConvertFrom-Json -AsHashtable
+          $expected = $lock.runtimes['win-x64'][$env:MpvNativeFlavor].files['libmpv-2.dll']
+          if ((Get-FileHash artifacts/publish/libmpv-2.dll).Hash -ne $expected) { throw "Published libmpv digest mismatch" }
+
+  managed:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-feed
+          path: artifacts/packages
+      - name: Pack and inspect managed libraries
+        env:
+          MANAGED_VERSION: ${{ inputs.version }}
+        run: |
+          $libraries = @('LibMpv.Interop', 'LibMpvSharp')
+          foreach ($library in $libraries) {
+            dotnet pack "$library/$library.csproj" --version $env:MANAGED_VERSION -o artifacts/packages
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          foreach ($file in Get-ChildItem artifacts/packages/*.nupkg -Exclude 'LibMpvSharp.Native.*') {
+            $zip = [IO.Compression.ZipFile]::OpenRead($file.FullName)
+            try {
+              $spec = $zip.Entries | Where-Object FullName -like '*.nuspec'
+              $reader = [IO.StreamReader]::new($spec.Open())
+              try { $xml = [xml]$reader.ReadToEnd() } finally { $reader.Dispose() }
+              if ($xml.SelectNodes("//*[local-name()='dependency']").id -like 'LibMpvSharp.Native.*') {
+                throw "Native dependency in $file"
+              }
+              foreach ($entry in $zip.Entries) {
+                if ($entry.FullName -match '(^runtimes/|\.so(\.|$)|\.(dylib|a|lib|jar|exe)$)') { throw "Native asset $entry in $file" }
+                if ($entry.Name -like '*.dll') {
+                  $dll = Join-Path $env:RUNNER_TEMP $entry.Name
+                  [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dll, $true)
+                  try {
+                    [void][Reflection.AssemblyName]::GetAssemblyName($dll)
+                  } catch { throw "Native or invalid DLL $entry in $file" }
+                }
+              }
+            } finally { $zip.Dispose() }
+          }
+      - name: Write package checksums
+        run: |
+          Get-ChildItem artifacts/packages/* -Include *.nupkg,*.snupkg | Sort-Object Name | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content artifacts/packages/SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/packages/
+          compression-level: 0
+          if-no-files-found: error
