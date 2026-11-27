@@ -374,8 +374,7 @@ public sealed unsafe partial class MpvClient
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         ulong id = NextUserData();
-        if (!TryRegisterPendingRequest(id, request))
-            throw new ObjectDisposedException(nameof(MpvClient));
+        RegisterPendingRequestOrThrow(id, request);
 
         using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
 
@@ -408,8 +407,7 @@ public sealed unsafe partial class MpvClient
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         var request = new PendingVoidMpvRequest();
         ulong id = NextUserData();
-        if (!TryRegisterPendingRequest(id, request))
-            throw new ObjectDisposedException(nameof(MpvClient));
+        RegisterPendingRequestOrThrow(id, request);
 
         using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
 

@@ -317,6 +317,91 @@ public sealed class MpvClientTests
         Assert.Contains(MpvEventId.Shutdown, rawEvents);
     }
 
+    [Fact]
+    public void FailedInitialize_RejectsRetryAllowsIdempotentDisposeAndNewClientWorks()
+    {
+        using var failedClient = new MpvClient(new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Manual });
+        // list-properties=yes causes mp_initialize() to return failure AFTER mpctx->initialized = true
+        failedClient.SetOption("list-properties", "yes");
+
+        Assert.Throws<MpvException>(() => failedClient.Initialize());
+
+        // Second Initialize() must be rejected in managed code rather than re-entering native mpv_initialize
+        Assert.Throws<InvalidOperationException>(() => failedClient.Initialize());
+        Assert.Throws<InvalidOperationException>(() => failedClient.GetPropertyDouble("volume"));
+
+        // Dispose remains idempotent and safe
+        failedClient.Dispose();
+        failedClient.Dispose();
+
+        // A brand-new client still initializes and works normally
+        using MpvClient healthyClient = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        Assert.True(healthyClient.IsInitialized);
+        Assert.True(healthyClient.TryGetPropertyDouble("volume", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WakeupPump_DispatcherRejectOrThrow_FaultsPendingAndSubsequentAsyncRequests(bool throwOnPost)
+    {
+        var dispatcher = new ControllableFailingDispatcher();
+        var unhandledReceived = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using MpvClient client = MpvClient.CreateAndInitialize(
+            new MpvClientOptions
+            {
+                EventPumpMode = MpvEventPumpMode.Wakeup,
+                EventDispatcher = dispatcher,
+            },
+            c =>
+            {
+                c.SetOption("vo", "null");
+                c.SetOption("ao", "null");
+                c.UnhandledEventException += (_, e) => unhandledReceived.TrySetResult(e.Exception);
+            });
+
+        // Initial sanity check while dispatcher is healthy
+        Assert.True(await client.GetPropertyDoubleAsync("volume").WaitAsync(TimeSpan.FromSeconds(5)) >= 0);
+
+        // Simulate dispatcher shutdown (returns false) or failure (throws)
+        dispatcher.FailMode = throwOnPost ? ControllableFailingDispatcher.Mode.Throw : ControllableFailingDispatcher.Mode.ReturnFalse;
+
+        Task<double> pending = client.GetPropertyDoubleAsync("volume");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        if (throwOnPost)
+        {
+            Exception reported = await unhandledReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsType<InvalidOperationException>(reported);
+        }
+
+        // Subsequent async requests must fail immediately instead of hanging
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetPropertyDoubleAsync("volume"));
+    }
+
+    private sealed class ControllableFailingDispatcher : IMpvEventDispatcher
+    {
+        public enum Mode { Healthy, ReturnFalse, Throw }
+
+        private int _mode = (int)Mode.Healthy;
+
+        public Mode FailMode
+        {
+            get => (Mode)Volatile.Read(ref _mode);
+            set => Volatile.Write(ref _mode, (int)value);
+        }
+
+        public bool TryPost(Action callback) =>
+            FailMode switch
+            {
+                Mode.Healthy => ThreadPoolMpvEventDispatcher.Shared.TryPost(callback),
+                Mode.ReturnFalse => false,
+                Mode.Throw => throw new InvalidOperationException("dispatcher failed"),
+                _ => false,
+            };
+    }
+
     private static MpvClient CreateHeadlessClient(MpvEventPumpMode mode) =>
         MpvClient.CreateAndInitialize(
             new MpvClientOptions { EventPumpMode = mode },

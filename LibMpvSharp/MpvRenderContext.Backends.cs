@@ -30,7 +30,7 @@ public sealed unsafe class MpvOpenGlRenderContext : MpvRenderContext
 
         ValidateFrameOptions(in options);
 
-        mpv_render_context* ctx = GetActiveContext();
+        using NativeOperationScope op = EnterNativeOperation();
         var fbo = new mpv_opengl_fbo
         {
             fbo = target.Framebuffer,
@@ -53,7 +53,7 @@ public sealed unsafe class MpvOpenGlRenderContext : MpvRenderContext
         index = AppendCommonFrameParams(parameters, index, in options, &flipY, &depth, &block);
         parameters[index] = default;
 
-        int rc = NativeMethods.mpv_render_context_render(ctx, parameters);
+        int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
         MpvException.ThrowIfFailed(rc, nameof(Render));
     }
 
@@ -104,7 +104,7 @@ public sealed unsafe class MpvD3d11RenderContext : MpvRenderContext
 
         ValidateFrameOptions(in options);
 
-        mpv_render_context* ctx = GetActiveContext();
+        using NativeOperationScope op = EnterNativeOperation();
         var fbo = new mpv_d3d11_fbo
         {
             tex = (void*)target.Texture,
@@ -124,7 +124,7 @@ public sealed unsafe class MpvD3d11RenderContext : MpvRenderContext
         index = AppendCommonFrameParams(parameters, index, in options, &flipY, &depth, &block);
         parameters[index] = default;
 
-        int rc = NativeMethods.mpv_render_context_render(ctx, parameters);
+        int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
         MpvException.ThrowIfFailed(rc, nameof(Render));
     }
 }
@@ -175,9 +175,10 @@ public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
         in MpvRenderFrameOptions options)
     {
         ValidateGeometry(width, height, stride, pixelFormat);
+        ValidateBufferAlignment(buffer, pixelFormat);
         ValidateFrameOptions(in options);
 
-        mpv_render_context* ctx = GetActiveContext();
+        using NativeOperationScope op = EnterNativeOperation();
         int* size = stackalloc int[2];
         size[0] = width;
         size[1] = height;
@@ -221,7 +222,7 @@ public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
 
             parameters[index] = default;
 
-            int rc = NativeMethods.mpv_render_context_render(ctx, parameters);
+            int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
             MpvException.ThrowIfFailed(rc, nameof(Render));
         }
     }
@@ -237,8 +238,14 @@ public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
         long minStride = (long)width * bytesPerPixel;
         if (stride < minStride)
             throw new ArgumentOutOfRangeException(nameof(stride), stride, $"Stride must be at least {minStride} bytes.");
-        if (bytesPerPixel == 4 && (stride & 3) != 0)
-            throw new ArgumentOutOfRangeException(nameof(stride), stride, "Stride must be a multiple of 4 bytes for 32-bit pixel formats.");
+        if (stride % bytesPerPixel != 0)
+            throw new ArgumentOutOfRangeException(nameof(stride), stride, $"Stride must be a multiple of {bytesPerPixel} bytes for {pixelFormat}.");
+    }
+
+    private static void ValidateBufferAlignment(void* buffer, MpvSoftwarePixelFormat pixelFormat)
+    {
+        if (pixelFormat != MpvSoftwarePixelFormat.Rgb24 && ((nuint)buffer & 3) != 0)
+            throw new ArgumentException($"Destination buffer address must be 4-byte aligned for {pixelFormat}.", nameof(buffer));
     }
 
     private static ReadOnlySpan<byte> GetNativeFormatUtf8(MpvSoftwarePixelFormat format) =>

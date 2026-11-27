@@ -284,9 +284,13 @@ public sealed class EventPumpTests
         ulong ReplyUserData,
         double? DoublePropertyValue);
 
-    private sealed class CallbackSink(Action<EventSnapshot> onEvent, Action<Exception>? onUnhandledException = null) : IMpvRawEventSink
+    private sealed class CallbackSink(
+        Action<EventSnapshot> onEvent,
+        Action<Exception>? onUnhandledException = null,
+        Action<Exception>? onPumpFaulted = null) : IMpvRawEventSink
     {
         public ConcurrentQueue<Exception> Exceptions { get; } = new();
+        public ConcurrentQueue<Exception> Faults { get; } = new();
 
         public unsafe void OnEvent(mpv_event* rawEvent)
         {
@@ -305,6 +309,12 @@ public sealed class EventPumpTests
         {
             Exceptions.Enqueue(exception);
             onUnhandledException?.Invoke(exception);
+        }
+
+        public void OnPumpFaulted(Exception exception)
+        {
+            Faults.Enqueue(exception);
+            onPumpFaulted?.Invoke(exception);
         }
     }
 

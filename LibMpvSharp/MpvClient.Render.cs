@@ -219,6 +219,9 @@ public sealed unsafe partial class MpvClient
         int state = Volatile.Read(ref _lifecycleState);
         ObjectDisposedException.ThrowIf(state == StateDisposed, this);
 
+        if (state == StateFaulted)
+            throw new InvalidOperationException("MpvClient initialization failed and this instance can no longer be used.");
+
         if (state != StateInitialized)
             throw new InvalidOperationException("MpvClient must be initialized before creating a render context.");
 

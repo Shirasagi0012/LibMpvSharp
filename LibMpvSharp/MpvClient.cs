@@ -7,7 +7,8 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
 {
     private const int StateCreated = 0;
     private const int StateInitialized = 1;
-    private const int StateDisposed = 2;
+    private const int StateFaulted = 2;
+    private const int StateDisposed = 3;
 
     private readonly SafeMpvHandle _handle;
     private readonly MpvCoreResourceTracker _coreTracker;
@@ -21,6 +22,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
 
     private int _lifecycleState = StateCreated;
     private bool _requestsClosed;
+    private Exception? _pumpFault;
     private long _nextUserData;
 
     public static Version BindingApiVersion { get; } = new(
@@ -179,23 +181,39 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
             if (state == StateInitialized)
                 throw new InvalidOperationException("MpvClient has already been initialized.");
 
-            using SafeMpvHandle.Lease lease = _handle.Acquire();
-            int rc = NativeMethods.mpv_initialize(lease.Pointer);
-            MpvException.ThrowIfFailed(rc, nameof(NativeMethods.mpv_initialize));
+            if (state == StateFaulted)
+                throw new InvalidOperationException("MpvClient initialization previously failed and this instance can no longer be initialized.");
 
-            Volatile.Write(ref _lifecycleState, StateInitialized);
-            _pump.Start();
+            try
+            {
+                using SafeMpvHandle.Lease lease = _handle.Acquire();
+                int rc = NativeMethods.mpv_initialize(lease.Pointer);
+                MpvException.ThrowIfFailed(rc, nameof(NativeMethods.mpv_initialize));
+
+                Volatile.Write(ref _lifecycleState, StateInitialized);
+                _pump.Start();
+            }
+            catch
+            {
+                Volatile.Write(ref _lifecycleState, StateFaulted);
+                CleanupResourcesAfterFailure();
+                throw;
+            }
         }
     }
 
     public int DrainEvents(int maxEvents = int.MaxValue)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        int state = Volatile.Read(ref _lifecycleState);
+        ObjectDisposedException.ThrowIf(state == StateDisposed, this);
 
         if (_manualPump is null)
             throw new InvalidOperationException("DrainEvents can only be called when EventPumpMode is Manual.");
 
-        if (!IsInitialized)
+        if (state == StateFaulted)
+            throw new InvalidOperationException("MpvClient initialization failed and this instance can no longer be used.");
+
+        if (state != StateInitialized)
             throw new InvalidOperationException("MpvClient must be initialized before draining events.");
 
         return _manualPump.Drain(maxEvents);
@@ -296,10 +314,25 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
 
     public void RequestEvent(MpvEventId eventId, bool enabled)
     {
+        if (eventId == MpvEventId.None || !Enum.IsDefined(eventId))
+            throw new ArgumentOutOfRangeException(nameof(eventId), eventId, "Unsupported event ID.");
+
+        if (!enabled && IsReservedEvent(eventId))
+            throw new ArgumentException($"Event '{eventId}' is required by LibMpvSharp internal dispatch and cannot be disabled.", nameof(eventId));
+
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         int rc = NativeMethods.mpv_request_event(lease.Pointer, (mpv_event_id)eventId, enabled ? 1 : 0);
         MpvException.ThrowIfFailed(rc, nameof(RequestEvent));
     }
+
+    private static bool IsReservedEvent(MpvEventId eventId) =>
+        eventId is
+            MpvEventId.Shutdown or
+            MpvEventId.GetPropertyReply or
+            MpvEventId.SetPropertyReply or
+            MpvEventId.CommandReply or
+            MpvEventId.PropertyChange or
+            MpvEventId.Hook;
 
     public void LoadConfigFile(string filePath)
     {
@@ -398,13 +431,19 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
 
     private bool BeginDispose()
     {
+        bool needsCleanup;
         lock (_lifecycleLock)
         {
-            if (Volatile.Read(ref _lifecycleState) == StateDisposed)
+            int state = Volatile.Read(ref _lifecycleState);
+            if (state == StateDisposed)
                 return false;
 
+            needsCleanup = state != StateFaulted;
             Volatile.Write(ref _lifecycleState, StateDisposed);
         }
+
+        if (!needsCleanup)
+            return false;
 
         lock (_requestLock)
             _requestsClosed = true;
@@ -412,9 +451,32 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         return true;
     }
 
+    private void CleanupResourcesAfterFailure()
+    {
+        lock (_requestLock)
+            _requestsClosed = true;
+
+        try
+        {
+            _pump.Dispose();
+        }
+        catch
+        {
+        }
+
+        FailAllPendingRequests(new InvalidOperationException("MpvClient initialization failed."));
+        _propertyObservers.Clear();
+        _hookHandlers.Clear();
+        _handle.Dispose();
+    }
+
     private SafeMpvHandle.Lease AcquireActiveHandle()
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        int state = Volatile.Read(ref _lifecycleState);
+        ObjectDisposedException.ThrowIf(state == StateDisposed, this);
+        if (state == StateFaulted)
+            throw new InvalidOperationException("MpvClient initialization failed and this instance can no longer be used.");
+
         return _handle.Acquire();
     }
 
@@ -423,21 +485,41 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         int state = Volatile.Read(ref _lifecycleState);
         ObjectDisposedException.ThrowIf(state == StateDisposed, this);
 
+        if (state == StateFaulted)
+            throw new InvalidOperationException("MpvClient initialization failed and this instance can no longer be used.");
+
         if (state != StateInitialized)
             throw new InvalidOperationException("MpvClient must be initialized before starting asynchronous operations.");
+
+        Exception? pumpFault = Volatile.Read(ref _pumpFault);
+        if (pumpFault is not null)
+            throw new InvalidOperationException("The event pump has faulted and cannot complete asynchronous requests.", pumpFault);
     }
 
     private ulong NextUserData() => unchecked((ulong)Interlocked.Increment(ref _nextUserData));
 
-    private bool TryRegisterPendingRequest(ulong id, IPendingMpvRequest request)
+    private void RegisterPendingRequestOrThrow(ulong id, IPendingMpvRequest request)
     {
         lock (_requestLock)
         {
             if (_requestsClosed)
-                return false;
+            {
+                Exception? pumpFault = Volatile.Read(ref _pumpFault);
+                if (pumpFault is not null)
+                    throw new InvalidOperationException("The event pump has faulted and cannot complete asynchronous requests.", pumpFault);
 
-            return _pendingRequests.TryAdd(id, request);
+                throw new ObjectDisposedException(nameof(MpvClient));
+            }
+
+            if (!_pendingRequests.TryAdd(id, request))
+                throw new InvalidOperationException("Failed to register pending asynchronous request.");
         }
+    }
+
+    private void OnEventPumpFaulted(Exception fault)
+    {
+        Interlocked.CompareExchange(ref _pumpFault, fault, null);
+        FailAllPendingRequests(new InvalidOperationException("The event pump has faulted and cannot complete asynchronous requests.", fault));
     }
 
     private bool TryRegisterPropertyObserver(ulong id, IMpvPropertyObserver observer)
@@ -665,5 +747,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         public void OnEvent(mpv_event* rawEvent) => owner.DispatchEvent(rawEvent);
 
         public void OnUnhandledException(Exception exception) => owner.ReportUnhandledException(exception);
+
+        public void OnPumpFaulted(Exception exception) => owner.OnEventPumpFaulted(exception);
     }
 }

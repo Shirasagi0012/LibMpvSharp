@@ -1,18 +1,25 @@
-﻿using System.Collections.Concurrent;
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using LibMpv.Interop;
 
 namespace LibMpvSharp;
 
 internal sealed class MpvCoreResourceTracker
 {
-    private readonly ConcurrentBag<GCHandle> _coreLifetimeHandles = [];
+    private readonly Lock _handlesLock = new();
+    private List<GCHandle>? _coreLifetimeHandles;
     private int _activeHandles = 1;
     private int _hasActiveRenderContext;
 
     public void AddHandle() => Interlocked.Increment(ref _activeHandles);
 
-    public void TrackCoreLifetimeHandle(GCHandle handle) => _coreLifetimeHandles.Add(handle);
+    public void TrackCoreLifetimeHandle(GCHandle handle)
+    {
+        lock (_handlesLock)
+        {
+            _coreLifetimeHandles ??= [];
+            _coreLifetimeHandles.Add(handle);
+        }
+    }
 
     public bool TryAcquireRenderContextSlot() =>
         Interlocked.CompareExchange(ref _hasActiveRenderContext, 1, 0) == 0;
@@ -25,7 +32,17 @@ internal sealed class MpvCoreResourceTracker
         if (Interlocked.Decrement(ref _activeHandles) != 0)
             return;
 
-        while (_coreLifetimeHandles.TryTake(out GCHandle handle))
+        List<GCHandle>? handles;
+        lock (_handlesLock)
+        {
+            handles = _coreLifetimeHandles;
+            _coreLifetimeHandles = null;
+        }
+
+        if (handles is null)
+            return;
+
+        foreach (GCHandle handle in handles)
         {
             if (handle.IsAllocated)
                 handle.Free();

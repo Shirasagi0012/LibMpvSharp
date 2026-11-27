@@ -9,6 +9,7 @@ public abstract unsafe class MpvRenderContext : IDisposable
     private readonly MpvClient _owner;
     private readonly SafeMpvHandle _clientHandle;
     private readonly Lock _callbackLock = new();
+    private readonly Lock _nativeLock = new();
 
     private mpv_render_context* _ctx;
     private GCHandle _updateCallbackHandle;
@@ -40,8 +41,8 @@ public abstract unsafe class MpvRenderContext : IDisposable
         SetUpdateCallbackCore(callback, dispatcher: null);
 
     /// <summary>
-    /// Registers an update callback whose notifications are coalesced and posted asynchronously
-    /// onto <paramref name="dispatcher"/>.
+    /// Registers an update callback whose notifications are coalesced and serialized
+    /// asynchronously onto <paramref name="dispatcher"/> (at most one callback runs at a time).
     /// </summary>
     public void SetUpdateCallback(IMpvEventDispatcher dispatcher, Action callback)
     {
@@ -53,20 +54,20 @@ public abstract unsafe class MpvRenderContext : IDisposable
 
     public MpvRenderUpdateFlags Update()
     {
-        mpv_render_context* ctx = GetActiveContext();
-        ulong flags = NativeMethods.mpv_render_context_update(ctx);
+        using NativeOperationScope op = EnterNativeOperation();
+        ulong flags = NativeMethods.mpv_render_context_update(op.Context);
         return (MpvRenderUpdateFlags)flags;
     }
 
     public void ReportSwap()
     {
-        mpv_render_context* ctx = GetActiveContext();
-        NativeMethods.mpv_render_context_report_swap(ctx);
+        using NativeOperationScope op = EnterNativeOperation();
+        NativeMethods.mpv_render_context_report_swap(op.Context);
     }
 
     public bool TryGetNextFrameInfo(out MpvRenderFrameInfo frameInfo)
     {
-        mpv_render_context* ctx = GetActiveContext();
+        using NativeOperationScope op = EnterNativeOperation();
         mpv_render_frame_info nativeInfo = default;
 
         var param = new mpv_render_param
@@ -75,7 +76,7 @@ public abstract unsafe class MpvRenderContext : IDisposable
             data = &nativeInfo,
         };
 
-        int rc = NativeMethods.mpv_render_context_get_info(ctx, param);
+        int rc = NativeMethods.mpv_render_context_get_info(op.Context, param);
         if (rc < 0)
         {
             frameInfo = default;
@@ -88,7 +89,7 @@ public abstract unsafe class MpvRenderContext : IDisposable
 
     public void SetIccProfile(ReadOnlySpan<byte> iccProfile)
     {
-        mpv_render_context* ctx = GetActiveContext();
+        using NativeOperationScope op = EnterNativeOperation();
         byte dummy = 0;
 
         fixed (byte* dataPtr = iccProfile)
@@ -105,14 +106,14 @@ public abstract unsafe class MpvRenderContext : IDisposable
                 data = &byteArray,
             };
 
-            int rc = NativeMethods.mpv_render_context_set_parameter(ctx, param);
+            int rc = NativeMethods.mpv_render_context_set_parameter(op.Context, param);
             MpvException.ThrowIfFailed(rc, nameof(SetIccProfile));
         }
     }
 
     public void SkipRender(bool disableTargetTimeBlocking = false)
     {
-        mpv_render_context* ctx = GetActiveContext();
+        using NativeOperationScope op = EnterNativeOperation();
         int skip = 1;
         int block = disableTargetTimeBlocking ? 0 : 1;
 
@@ -129,28 +130,24 @@ public abstract unsafe class MpvRenderContext : IDisposable
         };
         parameters[2] = default;
 
-        int rc = NativeMethods.mpv_render_context_render(ctx, parameters);
+        int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
         MpvException.ThrowIfFailed(rc, nameof(SkipRender));
     }
 
     public void Dispose()
     {
-        mpv_render_context* ctxToFree;
-        GCHandle oldCallbackHandle;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
 
+        GCHandle oldCallbackHandle;
         lock (_callbackLock)
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                return;
-
             _updateCallbackState?.Detach();
             _updateCallbackState = null;
 
-            ctxToFree = _ctx;
-            _ctx = null;
-
-            if (ctxToFree is not null)
-                NativeMethods.mpv_render_context_set_update_callback(ctxToFree, null, null);
+            mpv_render_context* ctxForCallback = _ctx;
+            if (ctxForCallback is not null)
+                NativeMethods.mpv_render_context_set_update_callback(ctxForCallback, null, null);
 
             oldCallbackHandle = _updateCallbackHandle;
             _updateCallbackHandle = default;
@@ -161,8 +158,14 @@ public abstract unsafe class MpvRenderContext : IDisposable
 
         try
         {
-            if (ctxToFree is not null)
-                NativeMethods.mpv_render_context_free(ctxToFree);
+            using (_nativeLock.EnterScope())
+            {
+                mpv_render_context* ctxToFree = _ctx;
+                _ctx = null;
+
+                if (ctxToFree is not null)
+                    NativeMethods.mpv_render_context_free(ctxToFree);
+            }
         }
         finally
         {
@@ -172,13 +175,35 @@ public abstract unsafe class MpvRenderContext : IDisposable
         }
     }
 
-    private protected mpv_render_context* GetActiveContext()
+    private protected NativeOperationScope EnterNativeOperation()
     {
-        mpv_render_context* ctx = _ctx;
-        if (Volatile.Read(ref _disposed) != 0 || ctx is null)
+        if (Volatile.Read(ref _disposed) != 0)
             throw new ObjectDisposedException(GetType().Name);
 
-        return ctx;
+        Lock.Scope lockScope = _nativeLock.EnterScope();
+        mpv_render_context* ctx = _ctx;
+        if (Volatile.Read(ref _disposed) != 0 || ctx is null)
+        {
+            lockScope.Dispose();
+            throw new ObjectDisposedException(GetType().Name);
+        }
+
+        return new NativeOperationScope(ctx, lockScope);
+    }
+
+    private protected ref struct NativeOperationScope : IDisposable
+    {
+        private Lock.Scope _lockScope;
+
+        public mpv_render_context* Context { get; }
+
+        internal NativeOperationScope(mpv_render_context* context, Lock.Scope lockScope)
+        {
+            Context = context;
+            _lockScope = lockScope;
+        }
+
+        public void Dispose() => _lockScope.Dispose();
     }
 
     private protected virtual void DisposeBackendResources()
@@ -238,7 +263,9 @@ public abstract unsafe class MpvRenderContext : IDisposable
 
         lock (_callbackLock)
         {
-            mpv_render_context* ctx = GetActiveContext();
+            mpv_render_context* ctx = _ctx;
+            if (Volatile.Read(ref _disposed) != 0 || ctx is null)
+                throw new ObjectDisposedException(GetType().Name);
 
             _updateCallbackState?.Detach();
             oldHandle = _updateCallbackHandle;
@@ -284,13 +311,18 @@ public abstract unsafe class MpvRenderContext : IDisposable
         }
     }
 
-    private sealed class UpdateCallbackState
+    internal sealed class UpdateCallbackState
     {
+        private const int StateIdle = 0;
+        private const int StateScheduled = 1;
+        private const int StateRunning = 2;
+        private const int StateRunningWithPending = 3;
+        private const int StateDetached = 4;
+
         private readonly Action _callback;
         private readonly IMpvEventDispatcher? _dispatcher;
         private readonly Action? _dispatchAction;
-        private int _pending;
-        private int _detached;
+        private int _state = StateIdle;
 
         public UpdateCallbackState(Action callback, IMpvEventDispatcher? dispatcher)
         {
@@ -302,43 +334,95 @@ public abstract unsafe class MpvRenderContext : IDisposable
 
         public void OnNativeUpdate()
         {
-            if (Volatile.Read(ref _detached) != 0)
-                return;
-
             if (_dispatcher is null)
             {
-                _callback();
+                if (Volatile.Read(ref _state) != StateDetached)
+                    _callback();
                 return;
             }
 
-            if (Interlocked.Exchange(ref _pending, 1) == 0)
+            while (true)
             {
-                bool posted = false;
-                try
+                int state = Volatile.Read(ref _state);
+                switch (state)
                 {
-                    posted = _dispatcher.TryPost(_dispatchAction!);
-                }
-                catch
-                {
-                }
+                    case StateIdle:
+                        if (Interlocked.CompareExchange(ref _state, StateScheduled, StateIdle) == StateIdle)
+                        {
+                            PostExecution();
+                            return;
+                        }
+                        break;
 
-                if (!posted)
-                    Interlocked.Exchange(ref _pending, 0);
+                    case StateRunning:
+                        if (Interlocked.CompareExchange(ref _state, StateRunningWithPending, StateRunning) == StateRunning)
+                            return;
+                        break;
+
+                    case StateScheduled:
+                    case StateRunningWithPending:
+                    case StateDetached:
+                        return;
+                }
             }
         }
 
-        public void Detach() => Volatile.Write(ref _detached, 1);
+        public void Detach() => Interlocked.Exchange(ref _state, StateDetached);
+
+        private void PostExecution()
+        {
+            bool posted = false;
+            try
+            {
+                posted = _dispatcher!.TryPost(_dispatchAction!);
+            }
+            catch
+            {
+            }
+
+            if (!posted)
+                Interlocked.CompareExchange(ref _state, StateIdle, StateScheduled);
+        }
 
         private void ExecuteDispatched()
         {
-            // Clear pending BEFORE running callback so updates arriving during/after
-            // mpv_render_context_update() are guaranteed to schedule another pass.
-            Interlocked.Exchange(ref _pending, 0);
-
-            if (Volatile.Read(ref _detached) != 0)
+            if (Interlocked.CompareExchange(ref _state, StateRunning, StateScheduled) != StateScheduled)
                 return;
 
-            _callback();
+            try
+            {
+                _callback();
+            }
+            finally
+            {
+                FinishExecution();
+            }
+        }
+
+        private void FinishExecution()
+        {
+            while (true)
+            {
+                int state = Volatile.Read(ref _state);
+                switch (state)
+                {
+                    case StateRunning:
+                        if (Interlocked.CompareExchange(ref _state, StateIdle, StateRunning) == StateRunning)
+                            return;
+                        break;
+
+                    case StateRunningWithPending:
+                        if (Interlocked.CompareExchange(ref _state, StateScheduled, StateRunningWithPending) == StateRunningWithPending)
+                        {
+                            PostExecution();
+                            return;
+                        }
+                        break;
+
+                    default:
+                        return;
+                }
+            }
         }
     }
 }

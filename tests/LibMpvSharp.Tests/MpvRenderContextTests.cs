@@ -161,6 +161,147 @@ public sealed class MpvRenderContextTests
         Assert.True(b < 30, $"Expected blue channel < 30, got R={r}, G={g}, B={b}.");
     }
 
+    [Fact]
+    public async Task UpdateCallbackState_SerializesConcurrentNotificationsAndDeliversTrailingUpdate()
+    {
+        int active = 0;
+        int maxActive = 0;
+        int runs = 0;
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowFirstFinish = new ManualResetEventSlim(false);
+        var secondCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var state = new MpvRenderContext.UpdateCallbackState(
+            () =>
+            {
+                int current = Interlocked.Increment(ref active);
+                while (true)
+                {
+                    int observedMax = Volatile.Read(ref maxActive);
+                    if (current <= observedMax || Interlocked.CompareExchange(ref maxActive, current, observedMax) == observedMax)
+                        break;
+                }
+
+                try
+                {
+                    int runNumber = Interlocked.Increment(ref runs);
+                    if (runNumber == 1)
+                    {
+                        firstEntered.TrySetResult();
+                        allowFirstFinish.Wait(TimeSpan.FromSeconds(5));
+                    }
+                    else if (runNumber == 2)
+                    {
+                        secondCompleted.TrySetResult();
+                    }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref active);
+                }
+            },
+            ThreadPoolMpvEventDispatcher.Shared);
+
+        // First notification starts run #1
+        state.OnNativeUpdate();
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Burst of notifications while run #1 is still executing: must NOT overlap, must coalesce into run #2
+        for (int i = 0; i < 16; i++)
+            state.OnNativeUpdate();
+
+        await Task.Delay(30);
+        Assert.Equal(1, Volatile.Read(ref maxActive));
+        Assert.Equal(1, Volatile.Read(ref runs));
+
+        allowFirstFinish.Set();
+        await secondCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, Volatile.Read(ref maxActive));
+        Assert.Equal(2, Volatile.Read(ref runs));
+    }
+
+    [Fact]
+    public async Task RenderContext_ConcurrentDisposeWaitsForInFlightCallsAndRejectsNewCalls()
+    {
+        await using MpvClient client = CreateLibMpvClient();
+        MpvSoftwareRenderContext render = client.CreateSoftwareRenderContext();
+
+        const int width = 16;
+        const int height = 16;
+        const int stride = width * 4;
+        byte[] buffer = new byte[stride * height];
+        var workerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int completedIterations = 0;
+        int disposedRejections = 0;
+
+        Task worker = Task.Run(() =>
+        {
+            while (true)
+            {
+                try
+                {
+                    _ = render.Update();
+                    render.Render(width, height, stride, MpvSoftwarePixelFormat.Bgr0, buffer, new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+                    if (Interlocked.Increment(ref completedIterations) == 3)
+                        workerStarted.TrySetResult();
+                }
+                catch (ObjectDisposedException)
+                {
+                    Interlocked.Increment(ref disposedRejections);
+                    break;
+                }
+            }
+        });
+
+        await workerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        render.Dispose();
+        render.Dispose(); // idempotent
+
+        await worker.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(Volatile.Read(ref completedIterations) >= 3);
+        Assert.Equal(1, Volatile.Read(ref disposedRejections));
+        Assert.Throws<ObjectDisposedException>(() => render.Update());
+        Assert.Throws<ObjectDisposedException>(() => render.SkipRender(disableTargetTimeBlocking: true));
+    }
+
+    [Fact]
+    public unsafe void SoftwareRenderContext_ValidatesBufferAlignmentAndRgb24Stride()
+    {
+        using MpvClient client = CreateLibMpvClient();
+        using MpvSoftwareRenderContext render = client.CreateSoftwareRenderContext();
+
+        // Allocate extra byte so we can intentionally construct a non-4-byte-aligned Span/pointer
+        byte[] raw = new byte[16 * 4 * 8 + 8];
+        fixed (byte* basePtr = raw)
+        {
+            int unalignedOffset = ((nuint)basePtr & 3) == 0 ? 1 : 0;
+            int alignedOffset = (int)((4 - ((nuint)basePtr & 3)) & 3);
+
+            // 32-bit format rejects unaligned Span slice and unaligned pointer
+            Assert.Throws<ArgumentException>(() =>
+                render.Render(8, 8, 8 * 4, MpvSoftwarePixelFormat.Bgr0, raw.AsSpan(unalignedOffset, 8 * 4 * 8)));
+
+            nint unalignedPtr = (nint)(basePtr + unalignedOffset);
+            Assert.Throws<ArgumentException>(() =>
+                render.Render(new MpvSoftwareRenderTarget(8, 8, 8 * 4, MpvSoftwarePixelFormat.Bgr0, unalignedPtr)));
+
+            // Aligned 32-bit buffer succeeds
+            render.Render(8, 8, 8 * 4, MpvSoftwarePixelFormat.Bgr0, raw.AsSpan(alignedOffset, 8 * 4 * 8),
+                new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+
+            // Rgb24 rejects stride not divisible by 3 (e.g. 25 for width 8 -> 24 min, 25 % 3 != 0)
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                render.Render(8, 8, 25, MpvSoftwarePixelFormat.Rgb24, raw.AsSpan(unalignedOffset, 25 * 8)));
+
+            // Rgb24 allows 1-byte start address alignment with stride divisible by 3
+            render.Render(8, 8, 24, MpvSoftwarePixelFormat.Rgb24, raw.AsSpan(unalignedOffset, 24 * 8),
+                new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+        }
+    }
+
     private static MpvClient CreateLibMpvClient() =>
         MpvClient.CreateAndInitialize(
             new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },

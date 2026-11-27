@@ -36,17 +36,20 @@ public interface IMpvCustomStream : IDisposable
 internal sealed class ManagedStreamAdapter : IMpvCustomStream
 {
     private readonly Stream _stream;
+    private readonly CancellationTokenSource? _cts;
     private readonly bool _leaveOpen;
+    private readonly Lock _cancelLock = new();
     private int _canceled;
     private int _disposed;
 
-    public ManagedStreamAdapter(Stream stream, bool leaveOpen)
+    public ManagedStreamAdapter(Stream stream, CancellationTokenSource? cts, bool leaveOpen)
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (!stream.CanRead)
             throw new ArgumentException("Stream must be readable.", nameof(stream));
 
         _stream = stream;
+        _cts = cts;
         _leaveOpen = leaveOpen;
     }
 
@@ -93,15 +96,51 @@ internal sealed class ManagedStreamAdapter : IMpvCustomStream
         return _stream.Seek(offset, SeekOrigin.Begin);
     }
 
-    public void Cancel() => Volatile.Write(ref _canceled, 1);
+    public void Cancel()
+    {
+        Volatile.Write(ref _canceled, 1);
+
+        CancellationTokenSource? cts;
+        lock (_cancelLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return;
+
+            cts = _cts;
+        }
+
+        if (cts is null)
+            return;
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
+        CancellationTokenSource? ctsToDispose;
+        lock (_cancelLock)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
 
-        if (!_leaveOpen)
-            _stream.Dispose();
+            ctsToDispose = _cts;
+        }
+
+        try
+        {
+            ctsToDispose?.Dispose();
+        }
+        finally
+        {
+            if (!_leaveOpen)
+                _stream.Dispose();
+        }
     }
 }
 
@@ -109,6 +148,8 @@ internal static unsafe class MpvStreamCallbackBridge
 {
     private static readonly ConcurrentDictionary<long, StreamInstance> ActiveStreams = new();
     private static long s_nextStreamId;
+
+    internal static int ActiveStreamCount => ActiveStreams.Count;
 
     internal sealed class ProtocolRegistration(Func<string, IMpvCustomStream?> openFactory)
     {
@@ -119,10 +160,6 @@ internal static unsafe class MpvStreamCallbackBridge
     {
         private readonly Lock _stateLock = new();
         private bool _closed;
-
-        public bool CanSeek => stream.CanSeek;
-
-        public bool HasSize => stream.Size.HasValue;
 
         public long Read(Span<byte> buffer) => stream.Read(buffer);
 
@@ -158,6 +195,9 @@ internal static unsafe class MpvStreamCallbackBridge
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     public static int OnNativeOpen(void* userData, sbyte* uriPtr, mpv_stream_cb_info* info)
     {
+        IMpvCustomStream? customStream = null;
+        long registeredStreamId = 0;
+
         try
         {
             if (userData is null || info is null)
@@ -168,28 +208,43 @@ internal static unsafe class MpvStreamCallbackBridge
                 return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
 
             string uri = MpvMarshaling.DecodeUtf8(uriPtr);
-            IMpvCustomStream? customStream = registration.Open(uri);
+            customStream = registration.Open(uri);
             if (customStream is null)
                 return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
+
+            // Probe capabilities BEFORE registering in ActiveStreams so exceptions never leak an entry.
+            bool canSeek = customStream.CanSeek;
+            bool hasSize = customStream.Size.HasValue;
 
             var instance = new StreamInstance(customStream);
             long streamId = Interlocked.Increment(ref s_nextStreamId);
             if (!ActiveStreams.TryAdd(streamId, instance))
             {
                 instance.Close();
+                customStream = null;
                 return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
             }
 
+            registeredStreamId = streamId;
             info->cookie = (void*)streamId;
             info->read_fn = &OnNativeRead;
-            info->seek_fn = instance.CanSeek ? &OnNativeSeek : null;
-            info->size_fn = instance.HasSize ? &OnNativeSize : null;
+            info->seek_fn = canSeek ? &OnNativeSeek : null;
+            info->size_fn = hasSize ? &OnNativeSize : null;
             info->close_fn = &OnNativeClose;
             info->cancel_fn = &OnNativeCancel;
             return 0;
         }
         catch
         {
+            if (registeredStreamId != 0 && ActiveStreams.TryRemove(registeredStreamId, out StreamInstance? removed))
+            {
+                try { removed.Close(); } catch { }
+            }
+            else if (customStream is not null)
+            {
+                try { customStream.Dispose(); } catch { }
+            }
+
             return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
         }
     }

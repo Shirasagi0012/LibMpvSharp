@@ -147,17 +147,22 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
     private void PostDrain()
     {
         bool posted = false;
+        Exception? postException = null;
         try
         {
             posted = _dispatcher.TryPost(_drainAction);
         }
         catch (Exception ex)
         {
-            ReportUnhandledExceptionAsync(ex);
+            postException = ex;
         }
 
         if (!posted)
-            TryTransition(from: PumpState.Scheduled, to: PumpState.Idle);
+        {
+            Exception fault = postException ?? new InvalidOperationException(
+                "The event dispatcher rejected posting the drain callback.");
+            FaultPumpFromWakeup(fault, reportUnhandledException: postException is not null);
+        }
     }
 
     private void Drain()
@@ -247,14 +252,39 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
         }
     }
 
-    private void ReportUnhandledExceptionAsync(Exception exception)
+    private void FaultPumpFromWakeup(Exception fault, bool reportUnhandledException)
     {
+        if (ExchangeState(PumpState.Stopped) == PumpState.Stopped)
+            return;
+
         try
         {
             ThreadPool.UnsafeQueueUserWorkItem(
-                static state => state.Pump.ReportUnhandledException(state.Exception),
-                (Pump: this, Exception: exception),
+                static state => state.Pump.CompleteFaultAsync(state.Fault, state.ReportUnhandled),
+                (Pump: this, Fault: fault, ReportUnhandled: reportUnhandledException),
                 preferLocal: false);
+        }
+        catch
+        {
+        }
+    }
+
+    private void CompleteFaultAsync(Exception fault, bool reportUnhandled)
+    {
+        try
+        {
+            Stop();
+        }
+        catch
+        {
+        }
+
+        if (reportUnhandled)
+            ReportUnhandledException(fault);
+
+        try
+        {
+            _sink.OnPumpFaulted(fault);
         }
         catch
         {

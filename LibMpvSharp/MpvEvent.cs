@@ -57,6 +57,7 @@ internal interface IMpvRawEventSink
 {
     unsafe void OnEvent(mpv_event* rawEvent);
     void OnUnhandledException(Exception exception);
+    void OnPumpFaulted(Exception exception);
 }
 
 internal interface IMpvEventPump : IDisposable

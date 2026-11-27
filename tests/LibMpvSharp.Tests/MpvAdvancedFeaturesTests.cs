@@ -217,6 +217,220 @@ public sealed class MpvAdvancedFeaturesTests
         Assert.True(trackingStream.SeekCalls > 0);
     }
 
+    [Fact]
+    public async Task RequestEvent_RejectsDisablingInternalReservedEventsAndKeepsHooksWorking()
+    {
+        await using MpvClient client = MpvClient.CreateAndInitialize(
+            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
+            c =>
+            {
+                c.SetOption("vo", "null");
+                c.SetOption("ao", "null");
+            });
+
+        MpvEventId[] reserved =
+        [
+            MpvEventId.Shutdown,
+            MpvEventId.GetPropertyReply,
+            MpvEventId.SetPropertyReply,
+            MpvEventId.CommandReply,
+            MpvEventId.PropertyChange,
+            MpvEventId.Hook,
+        ];
+
+        foreach (MpvEventId id in reserved)
+            Assert.Throws<ArgumentException>(() => client.RequestEvent(id, enabled: false));
+
+        // Optional events can still be toggled cleanly
+        client.RequestEvent(MpvEventId.LogMessage, enabled: false);
+
+        // Hook registered after attempted disable still fires and continues
+        var hookFired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.AddHook("on_load", _ => hookFired.TrySetResult());
+
+        await client.CommandAsync("loadfile", "av://lavfi:color=c=green:s=16x16:d=1").WaitAsync(TimeSpan.FromSeconds(5));
+        await hookFired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task StreamProtocol_FailedOpenDoesNotLeakActiveStreamsAndHonorsLeaveOpen()
+    {
+        await using MpvClient client = MpvClient.CreateAndInitialize(
+            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
+            c =>
+            {
+                c.SetOption("vo", "null");
+                c.SetOption("ao", "null");
+            });
+
+        int initialActive = MpvStreamCallbackBridge.ActiveStreamCount;
+        int customDisposeCount = 0;
+
+        client.RegisterCustomStreamProtocol("brokenproto", uri =>
+        {
+            return new ThrowingProbeCustomStream(
+                throwOnCanSeek: uri.EndsWith("seek", StringComparison.Ordinal),
+                onDispose: () => Interlocked.Increment(ref customDisposeCount));
+        });
+
+        var nonReadableOwned = new NonReadableTrackingStream();
+        var nonReadableBorrowed = new NonReadableTrackingStream();
+
+        client.RegisterStreamProtocol("unreadableowned", _ => nonReadableOwned, leaveOpen: false);
+        client.RegisterStreamProtocol("unreadableborrowed", _ => nonReadableBorrowed, leaveOpen: true);
+
+        async Task ExpectLoadErrorAsync(string uri)
+        {
+            var errTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Handler(object? _, MpvEndFileEventArgs e)
+            {
+                if (e.Reason == MpvEndFileReason.Error)
+                    errTcs.TrySetResult();
+            }
+
+            client.EndFile += Handler;
+            try
+            {
+                await client.CommandAsync("loadfile", uri).WaitAsync(TimeSpan.FromSeconds(5));
+                await errTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                client.EndFile -= Handler;
+            }
+        }
+
+        await ExpectLoadErrorAsync("brokenproto://seek");
+        await ExpectLoadErrorAsync("brokenproto://size");
+        await ExpectLoadErrorAsync("unreadableowned://a");
+        await ExpectLoadErrorAsync("unreadableborrowed://b");
+
+        Assert.Equal(2, Volatile.Read(ref customDisposeCount));
+        Assert.Equal(1, nonReadableOwned.DisposeCount);
+        Assert.Equal(0, nonReadableBorrowed.DisposeCount);
+        Assert.True(MpvStreamCallbackBridge.ActiveStreamCount <= initialActive);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StreamProtocol_CancelableStreamUnblocksBlockingReadOnStopAndRespectsLeaveOpen(bool leaveOpen)
+    {
+        await using MpvClient client = MpvClient.CreateAndInitialize(
+            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
+            c =>
+            {
+                c.SetOption("vo", "null");
+                c.SetOption("ao", "null");
+            });
+
+        var readBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var endFileTcs = new TaskCompletionSource<MpvEndFileEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BlockingCancelableStream? openedStream = null;
+
+        client.EndFile += (_, e) => endFileTcs.TrySetResult(e);
+
+        client.RegisterStreamProtocol(
+            "blockingproto",
+            (_, ct) =>
+            {
+                openedStream = new BlockingCancelableStream(ct, () => readBlocked.TrySetResult(), () => readExited.TrySetResult());
+                return openedStream;
+            },
+            leaveOpen: leaveOpen);
+
+        await client.CommandAsync("loadfile", "blockingproto://live").WaitAsync(TimeSpan.FromSeconds(5));
+        await readBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Stop must cancel the blocked read and let playback terminate cleanly
+        await client.CommandAsync("stop").WaitAsync(TimeSpan.FromSeconds(5));
+        await readExited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await endFileTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Wait briefly for close_fn to finish after EndFile
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        if (!leaveOpen)
+        {
+            while (openedStream!.DisposeCount == 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(10);
+            Assert.Equal(1, openedStream.DisposeCount);
+        }
+        else
+        {
+            await Task.Delay(50);
+            Assert.Equal(0, openedStream!.DisposeCount);
+            openedStream.Dispose();
+        }
+    }
+
+    private sealed class ThrowingProbeCustomStream(bool throwOnCanSeek, Action onDispose) : IMpvCustomStream
+    {
+        public bool CanSeek => throwOnCanSeek ? throw new InvalidOperationException("CanSeek failed") : true;
+        public long? Size => throw new InvalidOperationException("Size failed");
+        public long Read(Span<byte> buffer) => 0;
+        public long Seek(long offset) => 0;
+        public void Cancel() { }
+        public void Dispose() => onDispose();
+    }
+
+    private sealed class NonReadableTrackingStream : Stream
+    {
+        private int _disposeCount;
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            Interlocked.Increment(ref _disposeCount);
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class BlockingCancelableStream(CancellationToken ct, Action onReadBlocked, Action onReadExited) : Stream
+    {
+        private int _disposeCount;
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            onReadBlocked();
+            ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+            onReadExited();
+            return 0;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            Interlocked.Increment(ref _disposeCount);
+            base.Dispose(disposing);
+        }
+    }
+
     private static byte[] CreateSilentWav(int sampleRate, int durationMilliseconds)
     {
         const short channels = 1;

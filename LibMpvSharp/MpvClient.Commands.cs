@@ -82,8 +82,7 @@ public sealed unsafe partial class MpvClient
         var request = new PendingVoidMpvRequest();
         ulong id = NextUserData();
 
-        if (!TryRegisterPendingRequest(id, request))
-            throw new ObjectDisposedException(nameof(MpvClient));
+        RegisterPendingRequestOrThrow(id, request);
 
         int rc = NativeMethods.mpv_command_async(lease.Pointer, id, argsScope.Pointer);
 
@@ -112,8 +111,7 @@ public sealed unsafe partial class MpvClient
         var request = new PendingCommandResultMpvRequest();
         ulong id = NextUserData();
 
-        if (!TryRegisterPendingRequest(id, request))
-            throw new ObjectDisposedException(nameof(MpvClient));
+        RegisterPendingRequestOrThrow(id, request);
 
         int rc = NativeMethods.mpv_command_async(lease.Pointer, id, argsScope.Pointer);
 
@@ -140,8 +138,7 @@ public sealed unsafe partial class MpvClient
         var request = new PendingCommandResultMpvRequest();
         ulong id = NextUserData();
 
-        if (!TryRegisterPendingRequest(id, request))
-            throw new ObjectDisposedException(nameof(MpvClient));
+        RegisterPendingRequestOrThrow(id, request);
 
         int rc = NativeMethods.mpv_command_node_async(lease.Pointer, id, &argsScope.RootNode);
 
