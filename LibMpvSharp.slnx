@@ -1,5 +1,9 @@
 <Solution>
   <Project Path="LibMpv.Interop/LibMpv.Interop.csproj" />
   <Project Path="LibMpvSharp/LibMpvSharp.csproj" />
+  <Project Path="LibMpvSharp.Avalonia/LibMpvSharp.Avalonia.csproj" />
+  <Project Path="LibMpvSharp.Wpf/LibMpvSharp.Wpf.csproj" />
   <Project Path="tests/LibMpvSharp.Tests/LibMpvSharp.Tests.csproj" />
+  <Project Path="tests/LibMpvSharp.Avalonia.Tests/LibMpvSharp.Avalonia.Tests.csproj" />
+  <Project Path="tests/LibMpvSharp.Wpf.Tests/LibMpvSharp.Wpf.Tests.csproj" />
 </Solution>

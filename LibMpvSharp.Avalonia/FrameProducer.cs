@@ -1,0 +1,41 @@
+using Avalonia;
+using Avalonia.Platform;
+using Avalonia.Rendering.Composition;
+using static Avalonia.Platform.KnownPlatformGraphicsExternalImageHandleTypes;
+using static Avalonia.Rendering.Composition.CompositionGpuImportedImageSynchronizationCapabilities;
+
+namespace LibMpvSharp.Avalonia;
+
+// All producer calls, including disposal, execute on the same worker and native graphics context.
+internal abstract class FrameProducer : IDisposable
+{
+    public abstract MpvRenderContext Context { get; }
+    public abstract SharedFrame Allocate(PixelSize size);
+    public abstract void Dispose();
+
+    public static FrameProducer Create(MpvClient client, ICompositionGpuInterop interop,
+        bool x11, MpvNativeDisplayProvider? display)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var type in new[] { D3D11TextureNtHandle, D3D11TextureGlobalSharedHandle })
+                if (interop.SupportedImageHandleTypes.Contains(type) &&
+                    interop.GetSynchronizationCapabilities(type).HasFlag(KeyedMutex))
+                    return new D3dProducer(client, interop.DeviceLuid, type);
+            throw new PlatformNotSupportedException("The compositor does not import D3D11 textures with a keyed mutex.");
+        }
+        if (OperatingSystem.IsLinux() && interop.SupportedImageHandleTypes.Contains(DmaBufFileDescriptor) &&
+            interop.GetSynchronizationCapabilities(DmaBufFileDescriptor).HasFlag(Automatic))
+            return new EglProducer(client, x11, display, interop.SupportedDmaBufFormats);
+        throw new PlatformNotSupportedException("The compositor has no compatible external image import and synchronization mechanism.");
+    }
+}
+
+internal abstract class SharedFrame : IDisposable
+{
+    public abstract PlatformHandle Handle { get; }
+    public abstract PlatformGraphicsExternalImageProperties Properties { get; }
+    public bool Keyed => Handle.HandleDescriptor != DmaBufFileDescriptor;
+    public abstract void Render();
+    public abstract void Dispose();
+}

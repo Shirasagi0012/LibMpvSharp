@@ -111,7 +111,7 @@ jobs:
         env:
           MANAGED_VERSION: ${{ inputs.version }}
         run: |
-          $libraries = @('LibMpv.Interop', 'LibMpvSharp')
+          $libraries = @('LibMpv.Interop', 'LibMpvSharp', 'LibMpvSharp.Avalonia', 'LibMpvSharp.Wpf')
           foreach ($library in $libraries) {
             dotnet pack "$library/$library.csproj" --version $env:MANAGED_VERSION -o artifacts/packages
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
