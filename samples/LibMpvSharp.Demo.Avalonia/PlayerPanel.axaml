@@ -1,0 +1,66 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="using:LibMpvSharp.Demo.Avalonia"
+                    xmlns:shared="using:LibMpvSharp.Demo.Shared">
+  <DataTemplate x:Key="PlayerPanel" x:DataType="local:AvaloniaPlayerViewModel">
+    <StackPanel Spacing="20" Margin="16">
+      <StackPanel IsVisible="{Binding ShowStats}" Spacing="10">
+        <TextBlock Classes="heading" Text="Statistics" />
+        <ItemsControl ItemsSource="{Binding Stats.Sections}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="shared:MediaStatSection">
+              <StackPanel Spacing="4" Margin="0,0,0,10">
+                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                <ItemsControl ItemsSource="{Binding Entries}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="shared:MediaStatEntry">
+                      <Grid ColumnDefinitions="100,*" ColumnSpacing="8" Margin="0,2"
+                            TextElement.FontFamily="{DynamicResource MonoFont}" TextElement.FontSize="12">
+                        <TextBlock Text="{Binding Label}" Foreground="{DynamicResource MutedBrush}" />
+                        <TextBlock Grid.Column="1" Text="{Binding Value}" ToolTip.Tip="{Binding Value}"
+                                   TextAlignment="Right" TextTrimming="CharacterEllipsis" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+
+      <StackPanel IsVisible="{Binding ShowSettings}" Spacing="12">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Classes="heading" Text="Settings" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Command="{Binding ResetSettingsCommand}" Content="Reset" />
+        </Grid>
+        <Grid Classes="fields" ColumnDefinitions="Auto,*" ColumnSpacing="10"
+              RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
+          <TextBlock Text="Backend" />
+          <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableBackends}"
+                    SelectedItem="{Binding SelectedBackend}" AutomationProperties.Name="Backend" />
+          <TextBlock Grid.Row="1" Text="Native VO" />
+          <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{x:Static local:AvaloniaPlayerViewModel.NativeVoPresets}"
+                    SelectedItem="{Binding NativeVo}" AutomationProperties.Name="Native VO" />
+          <TextBlock Grid.Row="2" Text="HW decode" />
+          <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{x:Static local:AvaloniaPlayerViewModel.HardwareDecodingPresets}"
+                    SelectedItem="{Binding HardwareDecoding}" AutomationProperties.Name="Hardware decoding" />
+          <TextBlock Grid.Row="3" Text="Scale" />
+          <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{x:Static local:AvaloniaPlayerViewModel.ScalePresets}"
+                    SelectedItem="{Binding Scale}" AutomationProperties.Name="Scale" />
+          <TextBlock Grid.Row="4" Text="Video sync" />
+          <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{x:Static local:AvaloniaPlayerViewModel.VideoSyncPresets}"
+                    SelectedItem="{Binding VideoSync}" AutomationProperties.Name="Video sync" />
+        </Grid>
+        <Separator />
+        <StackPanel Spacing="3">
+          <CheckBox Content="Loop file" IsChecked="{Binding LoopFile}" />
+          <CheckBox Content="Keep open" IsChecked="{Binding KeepOpen}" />
+          <CheckBox Content="Deband" IsChecked="{Binding Deband}" />
+          <CheckBox Content="Interpolation" IsChecked="{Binding Interpolation}" />
+          <CheckBox Content="Pitch correction" IsChecked="{Binding AudioPitchCorrection}" />
+        </StackPanel>
+      </StackPanel>
+    </StackPanel>
+  </DataTemplate>
+</ResourceDictionary>

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <Import Project="../../eng/native/NativeRuntime.props" />
+
+  <ItemGroup>
+    <ProjectReference Include="../../LibMpvSharp.Avalonia/LibMpvSharp.Avalonia.csproj" />
+    <ProjectReference Include="../LibMpvSharp.Demo.Shared/LibMpvSharp.Demo.Shared.csproj" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Wayland" Version="12.2.0" />
+  </ItemGroup>
+</Project>

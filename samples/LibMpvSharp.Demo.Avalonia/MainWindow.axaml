@@ -1,0 +1,115 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:LibMpvSharp.Demo.Avalonia"
+        xmlns:mpv="using:LibMpvSharp.Avalonia"
+        x:Class="LibMpvSharp.Demo.Avalonia.MainWindow"
+        x:Name="PlayerWindow" x:DataType="local:AvaloniaPlayerViewModel"
+        Width="1000" Height="640" MinWidth="700" MinHeight="320"
+        Title="{Binding WindowTitle}" WindowStartupLocation="CenterScreen"
+        DragDrop.AllowDrop="True" local:PlayerBehaviors.DropFileCommand="{Binding LoadFileCommand}">
+  <Window.Resources>
+    <x:Double x:Key="Five">5</x:Double>
+    <x:Double x:Key="MinusFive">-5</x:Double>
+  </Window.Resources>
+  <Window.KeyBindings>
+    <KeyBinding Gesture="Space" Command="{Binding #PlayerWindow.DataContext.TogglePlayPauseCommand}" />
+    <KeyBinding Gesture="OemPeriod" Command="{Binding #PlayerWindow.DataContext.StepForwardCommand}" />
+    <KeyBinding Gesture="OemComma" Command="{Binding #PlayerWindow.DataContext.StepBackwardCommand}" />
+    <KeyBinding Gesture="Left" Command="{Binding #PlayerWindow.DataContext.SeekRelativeCommand}" CommandParameter="{StaticResource MinusFive}" />
+    <KeyBinding Gesture="Right" Command="{Binding #PlayerWindow.DataContext.SeekRelativeCommand}" CommandParameter="{StaticResource Five}" />
+    <KeyBinding Gesture="Up" Command="{Binding #PlayerWindow.DataContext.AdjustVolumeCommand}" CommandParameter="{StaticResource Five}" />
+    <KeyBinding Gesture="Down" Command="{Binding #PlayerWindow.DataContext.AdjustVolumeCommand}" CommandParameter="{StaticResource MinusFive}" />
+    <KeyBinding Gesture="M" Command="{Binding #PlayerWindow.DataContext.ToggleMuteCommand}" />
+    <KeyBinding Gesture="I" Command="{Binding #PlayerWindow.DataContext.ToggleStatsCommand}" />
+    <KeyBinding Gesture="Ctrl+O" Command="{Binding #PlayerWindow.DataContext.OpenFileCommand}" />
+  </Window.KeyBindings>
+
+  <Grid RowDefinitions="*,Auto">
+    <Grid ColumnDefinitions="*,Auto">
+      <mpv:MpvVideoView x:Name="VideoView" Client="{Binding Client}" Backend="{Binding SelectedBackend}"
+                        NativeVo="{Binding NativeVo}" local:PlayerBehaviors.ReadyCommand="{Binding NotifyViewReadyCommand}" />
+      <Border Grid.Column="1" Width="300" Background="{DynamicResource ChromeBrush}"
+              BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
+        <Border.IsVisible>
+          <MultiBinding Converter="{x:Static BoolConverters.Or}">
+            <Binding Path="ShowStats" />
+            <Binding Path="ShowSettings" />
+          </MultiBinding>
+        </Border.IsVisible>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <ContentControl Content="{Binding}" ContentTemplate="{StaticResource PlayerPanel}"
+                          HorizontalContentAlignment="Stretch" />
+        </ScrollViewer>
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="1" Background="{DynamicResource ChromeBrush}" BorderBrush="{DynamicResource LineBrush}"
+            BorderThickness="0,1,0,0" Padding="18,7,18,12">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="4">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+          <TextBlock Classes="time" Text="{Binding PositionText}" />
+          <Slider Grid.Column="1" Minimum="0" Maximum="{Binding Duration}" Value="{Binding Position, Mode=OneWay}"
+                  IsEnabled="{Binding IsSeekable}" local:PlayerBehaviors.SeekSlider="{Binding}"
+                  AutomationProperties.Name="Timeline" />
+          <TextBlock Grid.Column="2" Classes="time" Text="{Binding DurationText}" />
+        </Grid>
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+          <StackPanel Orientation="Horizontal" Spacing="2">
+            <Button Classes="transport playback" Classes.paused="{Binding IsPaused}" Classes.idle="{Binding !HasMedia}"
+                    Classes.eof="{Binding IsAtEof}" Command="{Binding TogglePlayPauseCommand}" IsEnabled="{Binding HasMedia}"
+                    ToolTip.Tip="Play / pause (Space)" AutomationProperties.Name="Play / pause">
+              <PathIcon />
+            </Button>
+            <Button Classes="transport" Command="{Binding StepBackwardCommand}" IsEnabled="{Binding IsSeekable}"
+                    ToolTip.Tip="Previous frame (,)" AutomationProperties.Name="Previous frame">
+              <PathIcon Data="{StaticResource StepBackIcon}" />
+            </Button>
+            <Button Classes="transport" Command="{Binding StepForwardCommand}" IsEnabled="{Binding HasMedia}"
+                    ToolTip.Tip="Next frame (.)" AutomationProperties.Name="Next frame">
+              <PathIcon Data="{StaticResource StepForwardIcon}" />
+            </Button>
+          </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="3">
+            <Button Classes="transport sound" Classes.muted="{Binding Muted}" Command="{Binding ToggleMuteCommand}"
+                    ToolTip.Tip="Mute / unmute (M)" AutomationProperties.Name="Mute / unmute">
+              <PathIcon />
+            </Button>
+            <Slider Width="72" Minimum="0" Maximum="130" Value="{Binding Volume, Mode=TwoWay}"
+                    AutomationProperties.Name="Volume" ToolTip.Tip="{Binding Volume, StringFormat='{}{0:0}%'}" />
+            <ComboBox Margin="7,0,0,0" Width="72" ItemsSource="{x:Static local:AvaloniaPlayerViewModel.SpeedPresets}"
+                      SelectedItem="{Binding Speed}" AutomationProperties.Name="Speed">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="x:Double">
+                  <TextBlock Text="{Binding ., StringFormat='{}{0:0.0#}x'}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Border CornerRadius="12" Margin="5,0" Padding="9,3" VerticalAlignment="Center"
+                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                    IsVisible="{Binding #VideoView.ActiveBackend, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <TextBlock Text="{Binding #VideoView.ActiveBackend}" FontSize="11" Foreground="{DynamicResource MutedBrush}" />
+            </Border>
+            <Border CornerRadius="12" Padding="9,3" VerticalAlignment="Center" Background="{DynamicResource SurfaceBrush}"
+                    IsVisible="{Binding #VideoView.LastError, Converter={x:Static ObjectConverters.IsNotNull}}"
+                    ToolTip.Tip="{Binding #VideoView.LastError.Message}">
+              <TextBlock Text="Error" Foreground="#FDA4AF" FontSize="11" AutomationProperties.HelpText="{Binding #VideoView.LastError.Message}" />
+            </Border>
+            <Border Classes="divider" />
+            <Button Classes="transport" Command="{Binding OpenFileCommand}"
+                    ToolTip.Tip="Open file (Ctrl+O)" AutomationProperties.Name="Open file">
+              <PathIcon Data="{StaticResource OpenIcon}" />
+            </Button>
+            <ToggleButton Classes="transport" IsChecked="{Binding ShowStats}"
+                          ToolTip.Tip="Statistics (I)" AutomationProperties.Name="Statistics">
+              <PathIcon Data="{StaticResource StatsIcon}" />
+            </ToggleButton>
+            <ToggleButton Classes="transport" IsChecked="{Binding ShowSettings}"
+                          ToolTip.Tip="Settings" AutomationProperties.Name="Settings">
+              <PathIcon Data="{StaticResource SettingsIcon}" />
+            </ToggleButton>
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

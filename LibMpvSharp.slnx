@@ -3,7 +3,11 @@
   <Project Path="LibMpvSharp/LibMpvSharp.csproj" />
   <Project Path="LibMpvSharp.Avalonia/LibMpvSharp.Avalonia.csproj" />
   <Project Path="LibMpvSharp.Wpf/LibMpvSharp.Wpf.csproj" />
+  <Project Path="samples/LibMpvSharp.Demo.Shared/LibMpvSharp.Demo.Shared.csproj" />
+  <Project Path="samples/LibMpvSharp.Demo.Avalonia/LibMpvSharp.Demo.Avalonia.csproj" />
+  <Project Path="samples/LibMpvSharp.Demo.Wpf/LibMpvSharp.Demo.Wpf.csproj" />
   <Project Path="tests/LibMpvSharp.Tests/LibMpvSharp.Tests.csproj" />
   <Project Path="tests/LibMpvSharp.Avalonia.Tests/LibMpvSharp.Avalonia.Tests.csproj" />
   <Project Path="tests/LibMpvSharp.Wpf.Tests/LibMpvSharp.Wpf.Tests.csproj" />
+  <Project Path="tests/LibMpvSharp.Demo.Tests/LibMpvSharp.Demo.Tests.csproj" />
 </Solution>

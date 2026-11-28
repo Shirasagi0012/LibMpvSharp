@@ -1,0 +1,250 @@
+<Window x:Class="LibMpvSharp.Demo.Wpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
+        xmlns:local="clr-namespace:LibMpvSharp.Demo.Wpf"
+        xmlns:mpv="clr-namespace:LibMpvSharp.Wpf;assembly=LibMpvSharp.Wpf"
+        xmlns:shared="clr-namespace:LibMpvSharp.Demo.Shared;assembly=LibMpvSharp.Demo.Shared"
+        Title="{Binding WindowTitle}" Width="1040" Height="650" MinWidth="680" MinHeight="360"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource Stage}"
+        Foreground="{StaticResource PrimaryText}" FontFamily="Segoe UI" FontSize="13"
+        UseLayoutRounding="True" AllowDrop="True" local:PlayerBehaviors.DropFileCommand="{Binding LoadFileCommand}"
+        FocusManager.FocusedElement="{Binding ElementName=PlayerLayout}">
+    <Window.Resources>
+        <sys:Double x:Key="Five">5</sys:Double>
+        <sys:Double x:Key="MinusFive">-5</sys:Double>
+        <DataTemplate DataType="{x:Type shared:MediaStatEntry}">
+            <Grid Margin="0,2" TextElement.FontFamily="Consolas" TextElement.FontSize="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="100" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Label}" Foreground="{StaticResource MutedText}" />
+                <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
+            </Grid>
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type shared:MediaStatSection}">
+            <StackPanel Margin="0,0,0,16">
+                <TextBlock Text="{Binding Title}" Style="{StaticResource SectionHeader}" />
+                <ItemsControl ItemsSource="{Binding Entries}" />
+            </StackPanel>
+        </DataTemplate>
+    </Window.Resources>
+    <Window.InputBindings>
+        <KeyBinding Key="Space" Command="{Binding TogglePlayPauseCommand}" />
+        <KeyBinding Key="OemPeriod" Command="{Binding StepForwardCommand}" />
+        <KeyBinding Key="OemComma" Command="{Binding StepBackwardCommand}" />
+        <KeyBinding Key="Left" Command="{Binding SeekRelativeCommand}" CommandParameter="{StaticResource MinusFive}" />
+        <KeyBinding Key="Right" Command="{Binding SeekRelativeCommand}" CommandParameter="{StaticResource Five}" />
+        <KeyBinding Key="Up" Command="{Binding AdjustVolumeCommand}" CommandParameter="{StaticResource Five}" />
+        <KeyBinding Key="Down" Command="{Binding AdjustVolumeCommand}" CommandParameter="{StaticResource MinusFive}" />
+        <KeyBinding Key="M" Command="{Binding ToggleMuteCommand}" />
+        <KeyBinding Key="I" Command="{Binding ToggleStatsCommand}" />
+        <KeyBinding Key="O" Modifiers="Control" Command="{Binding OpenFileCommand}" />
+    </Window.InputBindings>
+
+    <Grid x:Name="PlayerLayout" Focusable="True" FocusVisualStyle="{x:Null}" Background="{StaticResource Stage}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <mpv:MpvVideoView x:Name="VideoView" Client="{Binding Client}" Backend="{Binding SelectedBackend}"
+                              NativeVo="{Binding NativeVo}" Background="{StaticResource Stage}"
+                              local:PlayerBehaviors.ReadyCommand="{Binding NotifyViewReadyCommand}">
+                <mpv:MpvVideoView.Style>
+                    <Style TargetType="mpv:MpvVideoView">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasMedia}" Value="False">
+                                <Setter Property="Visibility" Value="Hidden" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </mpv:MpvVideoView.Style>
+            </mpv:MpvVideoView>
+
+            <Border Grid.Column="1" Width="300" Background="{StaticResource Chrome}"
+                    BorderBrush="{StaticResource Outline}" BorderThickness="1,0,0,0">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Style.Triggers>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding ShowSettings}" Value="False" />
+                                    <Condition Binding="{Binding ShowStats}" Value="False" />
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="18,16">
+                        <StackPanel Visibility="{Binding ShowSettings, Converter={StaticResource VisibleWhenTrue}}"
+                                    Margin="0,0,0,12">
+                            <StackPanel.Resources>
+                                <Style TargetType="DockPanel">
+                                    <Setter Property="Margin" Value="0,0,0,6" />
+                                </Style>
+                                <Style TargetType="Label">
+                                    <Setter Property="Width" Value="92" />
+                                    <Setter Property="Padding" Value="0" />
+                                    <Setter Property="VerticalAlignment" Value="Center" />
+                                    <Setter Property="Foreground" Value="{StaticResource MutedText}" />
+                                </Style>
+                            </StackPanel.Resources>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Reset" Padding="10,2" MinHeight="26"
+                                        Command="{Binding ResetSettingsCommand}" Background="{StaticResource Surface}" />
+                                <TextBlock Text="Settings" Style="{StaticResource SectionHeader}" Margin="0" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <DockPanel>
+                                <Label Content="Backend" Target="{Binding ElementName=Backend}" />
+                                <ComboBox x:Name="Backend" ItemsSource="{Binding AvailableBackends}" SelectedItem="{Binding SelectedBackend}" />
+                            </DockPanel>
+                            <DockPanel>
+                                <Label Content="Native VO" Target="{Binding ElementName=NativeVo}" />
+                                <ComboBox x:Name="NativeVo" ItemsSource="{Binding NativeVoPresets}" SelectedItem="{Binding NativeVo}" />
+                            </DockPanel>
+                            <DockPanel>
+                                <Label Content="HW decoding" Target="{Binding ElementName=HwDec}" />
+                                <ComboBox x:Name="HwDec" ItemsSource="{Binding HardwareDecodingPresets}" SelectedItem="{Binding HardwareDecoding}" />
+                            </DockPanel>
+                            <DockPanel>
+                                <Label Content="Scale" Target="{Binding ElementName=Scale}" />
+                                <ComboBox x:Name="Scale" ItemsSource="{Binding ScalePresets}" SelectedItem="{Binding Scale}" />
+                            </DockPanel>
+                            <DockPanel>
+                                <Label Content="Video sync" Target="{Binding ElementName=Sync}" />
+                                <ComboBox x:Name="Sync" ItemsSource="{Binding VideoSyncPresets}" SelectedItem="{Binding VideoSync}" />
+                            </DockPanel>
+                            <CheckBox Content="Loop file" IsChecked="{Binding LoopFile}" Margin="0,5,0,0" />
+                            <CheckBox Content="Keep open" IsChecked="{Binding KeepOpen}" />
+                            <CheckBox Content="Deband" IsChecked="{Binding Deband}" />
+                            <CheckBox Content="Interpolation" IsChecked="{Binding Interpolation}" />
+                            <CheckBox Content="Pitch correction" IsChecked="{Binding AudioPitchCorrection}" />
+                        </StackPanel>
+                        <ItemsControl ItemsSource="{Binding Stats.Sections}"
+                                      Visibility="{Binding ShowStats, Converter={StaticResource VisibleWhenTrue}}" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <Border Grid.Row="1" Background="{StaticResource Chrome}" BorderBrush="{StaticResource Outline}"
+                BorderThickness="0,1,0,0" Padding="16,7,16,12">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,4">
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding PositionText}" Style="{StaticResource Timecode}" />
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding DurationText}" Style="{StaticResource Timecode}" />
+                    <Slider x:Name="Timeline" Margin="10,0" Minimum="0" Maximum="{Binding Duration, Mode=OneWay}"
+                            Value="{Binding Position, Mode=OneWay}" IsMoveToPointEnabled="True" Focusable="False"
+                            IsEnabled="{Binding IsSeekable}" local:SeekSlider.Player="{Binding}" AutomationProperties.Name="Position" />
+                </DockPanel>
+                <Grid>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Command="{Binding TogglePlayPauseCommand}" IsEnabled="{Binding HasMedia}" MinWidth="46"
+                                ToolTip="Play / pause (Space)" AutomationProperties.Name="Play / pause"
+                                Background="{StaticResource Surface}" BorderBrush="{StaticResource Outline}" Margin="0,0,4,0">
+                            <Path Fill="{StaticResource PrimaryText}" Width="14" Height="14" Stretch="Uniform">
+                                <Path.Style>
+                                    <Style TargetType="Path">
+                                        <Setter Property="Data" Value="{StaticResource PauseIcon}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                                <Setter Property="Data" Value="{StaticResource PlayIcon}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsAtEof}" Value="True">
+                                                <Setter Property="Data" Value="{StaticResource PlayIcon}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding HasMedia}" Value="False">
+                                                <Setter Property="Data" Value="{StaticResource PlayIcon}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Path.Style>
+                            </Path>
+                        </Button>
+                        <Button Command="{Binding StepBackwardCommand}" IsEnabled="{Binding IsSeekable}"
+                                ToolTip="Previous frame (,)" AutomationProperties.Name="Previous frame">
+                            <Path Style="{StaticResource Glyph}" Data="M 5,5 V 19 M 18,5 L 8,12 18,19 Z" />
+                        </Button>
+                        <Button Command="{Binding StepForwardCommand}" IsEnabled="{Binding HasMedia}"
+                                ToolTip="Next frame (.)" AutomationProperties.Name="Next frame">
+                            <Path Style="{StaticResource Glyph}" Data="M 19,5 V 19 M 6,5 L 16,12 6,19 Z" />
+                        </Button>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding Muted}"
+                                      ToolTip="Mute (M)" AutomationProperties.Name="Mute">
+                            <Path>
+                                <Path.Style>
+                                    <Style TargetType="Path" BasedOn="{StaticResource Glyph}">
+                                        <Setter Property="Data" Value="{StaticResource VolumeIcon}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Muted}" Value="True">
+                                                <Setter Property="Data" Value="{StaticResource MutedIcon}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Path.Style>
+                            </Path>
+                        </ToggleButton>
+                        <Slider Width="70" Margin="3,0,12,0" VerticalAlignment="Center" Minimum="0" Maximum="130"
+                                Value="{Binding Volume}" AutomationProperties.Name="Volume" ToolTip="{Binding Volume, StringFormat={}{0:0}%}" />
+                        <ComboBox Width="72" ItemsSource="{Binding SpeedPresets}" SelectedItem="{Binding Speed}"
+                                  ToolTip="Playback speed" AutomationProperties.Name="Playback speed">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding StringFormat={}{0:0.0#}x}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <Border Margin="10,0" Padding="8,3" VerticalAlignment="Center" CornerRadius="10"
+                                Background="{StaticResource Surface}" BorderBrush="{StaticResource Outline}" BorderThickness="1">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ActiveBackend, ElementName=VideoView}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="{Binding ActiveBackend, ElementName=VideoView}" Style="{StaticResource Timecode}" FontSize="11" />
+                        </Border>
+                        <TextBlock Text="Video error" Foreground="#FCA5A5" VerticalAlignment="Center" Margin="6,0"
+                                   ToolTip="{Binding LastError.Message, ElementName=VideoView}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding LastError, ElementName=VideoView}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <Button Command="{Binding OpenFileCommand}" ToolTip="Open file (Ctrl+O)" AutomationProperties.Name="Open file">
+                            <Path Style="{StaticResource Glyph}" Data="M 3,18 V 6 Q 3,5 4,5 H 9 L 11,8 H 19 V 10 M 3,19 L 6,10 H 22 L 19,19 Z" />
+                        </Button>
+                        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowStats}"
+                                      ToolTip="Statistics (I)" AutomationProperties.Name="Statistics">
+                            <Path Style="{StaticResource Glyph}" Data="M 4,4 V 20 H 21 M 8,16 V 12 M 13,16 V 6 M 18,16 V 9" />
+                        </ToggleButton>
+                        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowSettings}"
+                                      ToolTip="Settings" AutomationProperties.Name="Settings">
+                            <Path Style="{StaticResource Glyph}" Data="M 3,6 H 7 M 12,6 H 21 M 3,12 H 14 M 19,12 H 21 M 3,18 H 6 M 11,18 H 21
+                                  M 12,6 A 2.5,2.5 0 1 1 7,6 A 2.5,2.5 0 1 1 12,6 M 19,12 A 2.5,2.5 0 1 1 14,12 A 2.5,2.5 0 1 1 19,12
+                                  M 11,18 A 2.5,2.5 0 1 1 6,18 A 2.5,2.5 0 1 1 11,18" />
+                        </ToggleButton>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

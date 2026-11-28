@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../LibMpvSharp.Wpf/LibMpvSharp.Wpf.csproj" />
+    <ProjectReference Include="../LibMpvSharp.Demo.Shared/LibMpvSharp.Demo.Shared.csproj" />
+  </ItemGroup>
+  <Import Project="../../eng/native/NativeRuntime.props" />
+</Project>
