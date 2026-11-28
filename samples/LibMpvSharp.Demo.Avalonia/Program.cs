@@ -9,5 +9,8 @@ internal static class Program
         .UsePlatformDetect()
         .UseWaylandWithFallback()
         .LogToTrace()
+#if DEBUG
+        .WithDeveloperTools()
+#endif
         .StartWithClassicDesktopLifetime(args);
 }
