@@ -16,7 +16,7 @@
         <DataTemplate DataType="{x:Type shared:MediaStatEntry}">
             <Grid Margin="0,2" TextElement.FontFamily="Consolas" TextElement.FontSize="12">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="100" />
+                    <ColumnDefinition Width="128" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding Label}" Foreground="{StaticResource MutedText}" />

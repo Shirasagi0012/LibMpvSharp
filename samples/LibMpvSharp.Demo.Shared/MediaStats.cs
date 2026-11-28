@@ -41,7 +41,7 @@ public sealed class MediaStats
         if (Text("video-params/w") is { } width && Text("video-params/h") is { } height)
             Add(video, "Resolution", $"{width} × {height}");
         Add(video, "FPS", Format(Number("container-fps"), "0.###"));
-        Add(video, "Output FPS", Format(Number("estimated-vf-fps"), "0.###"));
+        Add(video, "Filter output FPS", Format(Number("estimated-vf-fps"), "0.###"));
         Add(video, "Bitrate", Display("video-bitrate"));
         Add(video, "Pixel", Text("video-params/pixelformat"));
         Add(video, "HW Pixel", Text("video-params/hw-pixelformat"));
@@ -60,7 +60,7 @@ public sealed class MediaStats
         var playback = new List<MediaStatEntry>();
         Add(playback, "Speed", Format(Number("speed"), "0.0#", "x"));
         Add(playback, "A-V Sync", Format(Number("avsync") * 1000, "0.#", " ms"));
-        Add(playback, "Dropped", Text("frame-drop-count"));
+        Add(playback, "mpv VO drops", Text("frame-drop-count"));
         Add(playback, "Decoder drops", Text("decoder-frame-drop-count"));
         Add(playback, "Cache", Format(Number("demuxer-cache-duration"), "0.##", " s"));
         return new(file, video, audio, playback);

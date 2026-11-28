@@ -14,7 +14,7 @@
                 <ItemsControl ItemsSource="{Binding Entries}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="shared:MediaStatEntry">
-                      <Grid ColumnDefinitions="100,*" ColumnSpacing="8" Margin="0,2"
+                      <Grid ColumnDefinitions="128,*" ColumnSpacing="8" Margin="0,2"
                             TextElement.FontFamily="{DynamicResource MonoFont}" TextElement.FontSize="12">
                         <TextBlock Text="{Binding Label}" Foreground="{DynamicResource MutedBrush}" />
                         <TextBlock Grid.Column="1" Text="{Binding Value}" ToolTip.Tip="{Binding Value}"

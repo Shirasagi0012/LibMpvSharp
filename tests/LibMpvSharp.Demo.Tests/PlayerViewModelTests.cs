@@ -225,6 +225,8 @@ public sealed class PlayerViewModelTests : IDisposable
         Assert.Contains(_player.Stats.File, entry => entry is { Label: "Size", Value.Length: > 0 });
         Assert.Empty(_player.Stats.Audio);
         Assert.Contains(new("Speed", "1.0x"), _player.Stats.Playback);
+        Assert.Contains(_player.Stats.Playback, entry => entry.Label == "mpv VO drops");
+        Until(() => _player.Stats.Video.Contains(new MediaStatEntry("Filter output FPS", "25")));
         int before = refreshes;
         Until(() => refreshes >= before + 2);
 
