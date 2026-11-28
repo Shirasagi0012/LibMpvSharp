@@ -9,6 +9,7 @@ internal static class Program
         .UsePlatformDetect()
         .UseWaylandWithFallback()
         .LogToTrace()
+        .With(new Win32PlatformOptions() { UseCompositionSwapChain = true })
 #if DEBUG
         .WithDeveloperTools()
 #endif

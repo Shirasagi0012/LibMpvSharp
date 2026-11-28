@@ -91,12 +91,12 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
     {
         var readyCount = 0;
         view.Ready += (_, _) => readyCount++;
-        await WaitReady(view, MpvAvaloniaBackend.CompositionSurface);
+        await WaitReady(view, MpvAvaloniaBackend.SkiaCustomVisual);
         await Task.Run(() => client.Command("loadfile", path));
         await CheckColorBars(view);
         await Task.Run(() => client.SetProperty("pause", true));
-        foreach (var backend in new[] { MpvAvaloniaBackend.SkiaCustomVisual, MpvAvaloniaBackend.OpenGl,
-                     MpvAvaloniaBackend.NativeWindow, MpvAvaloniaBackend.CompositionSurface })
+        foreach (var backend in new[] { MpvAvaloniaBackend.CompositionSurface, MpvAvaloniaBackend.OpenGl,
+                     MpvAvaloniaBackend.NativeWindow, MpvAvaloniaBackend.SkiaCustomVisual })
         {
             view.Backend = backend;
             await WaitReady(view, backend);

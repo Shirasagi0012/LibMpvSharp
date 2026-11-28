@@ -198,16 +198,26 @@ public sealed class MpvVideoView : Control
         if (_suspended == null)
             _suspended = await Task.Run(() => SuspendedVideo.Capture(next));
 
-        await AttachAsync(next, failure == null && OperatingSystem.IsWindows(), token);
+        await AttachAsync(next, failure?.Source, token);
     }
 
-    private async Task AttachAsync(MpvClient next, bool preferSurface, CancellationToken token)
+    private async Task AttachAsync(MpvClient next, Presenter? failedSource, CancellationToken token)
     {
-        var automaticSurface = Backend == MpvAvaloniaBackend.Auto && preferSurface;
-        var backend = Backend == MpvAvaloniaBackend.Auto
-            ? automaticSurface ? MpvAvaloniaBackend.CompositionSurface : MpvAvaloniaBackend.OpenGl : Backend;
-        while (true)
+        MpvAvaloniaBackend[] candidates = Backend != MpvAvaloniaBackend.Auto
+            ? [Backend]
+            : !OperatingSystem.IsWindows()
+                ? [MpvAvaloniaBackend.OpenGl]
+                : failedSource switch
+                {
+                    GpuPresenter { IsSkia: true } => [MpvAvaloniaBackend.CompositionSurface, MpvAvaloniaBackend.OpenGl],
+                    GpuPresenter => [MpvAvaloniaBackend.OpenGl],
+                    _ => [MpvAvaloniaBackend.SkiaCustomVisual, MpvAvaloniaBackend.CompositionSurface, MpvAvaloniaBackend.OpenGl]
+                };
+
+        MpvAvaloniaBackend backend = candidates[0];
+        for (int i = 0; i < candidates.Length; i++)
         {
+            backend = candidates[i];
             Presenter presenter = backend switch
             {
                 MpvAvaloniaBackend.OpenGl => new OpenGlPresenter(this, next),
@@ -228,12 +238,10 @@ public sealed class MpvVideoView : Control
                 await ResumeVideo();
                 break;
             }
-            catch (Exception) when (automaticSurface && !token.IsCancellationRequested)
+            catch (Exception) when (i < candidates.Length - 1 && !token.IsCancellationRequested)
             {
                 _presenter = null;
                 await presenter.DisposeAsync();
-                automaticSurface = false;
-                backend = MpvAvaloniaBackend.OpenGl;
             }
             catch
             {
@@ -244,7 +252,7 @@ public sealed class MpvVideoView : Control
             finally { _starting = null; }
         }
         token.ThrowIfCancellationRequested();
-        _presenter.Redraw();
+        _presenter!.Redraw();
         SetAndRaise(ActiveBackendProperty, ref _active, backend);
         SetAndRaise(IsReadyProperty, ref _ready, true);
         Ready?.Invoke(this, EventArgs.Empty);
@@ -284,7 +292,7 @@ internal sealed class UiDispatcher : IMpvEventDispatcher
     public static UiDispatcher Instance { get; } = new();
     public bool TryPost(Action callback)
     {
-        Dispatcher.UIThread.Post(callback);
+        Dispatcher.UIThread.Post(callback, DispatcherPriority.Send);
         return true;
     }
 }

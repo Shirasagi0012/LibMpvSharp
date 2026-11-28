@@ -36,6 +36,7 @@ internal abstract class SharedFrame : IDisposable
     public abstract PlatformHandle Handle { get; }
     public abstract PlatformGraphicsExternalImageProperties Properties { get; }
     public bool Keyed => Handle.HandleDescriptor != DmaBufFileDescriptor;
+    internal uint MutexKey { get; set; }
     public abstract void Render();
     public abstract void Dispose();
 }

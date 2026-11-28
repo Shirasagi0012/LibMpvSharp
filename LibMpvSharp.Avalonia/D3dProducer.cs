@@ -85,12 +85,16 @@ internal sealed class D3dProducer : FrameProducer
 
         public override void Render()
         {
-            _mutex.AcquireSync(0, Timeout.Infinite);
+            _mutex.AcquireSync(MutexKey, Timeout.Infinite);
             try
             {
                 _producer._context.Render(new(_texture.NativePointer), new() { DisableTargetTimeBlocking = true });
             }
-            finally { _mutex.ReleaseSync(1); }
+            finally
+            {
+                _mutex.ReleaseSync(1);
+                MutexKey = 1;
+            }
         }
 
         public override void Dispose()

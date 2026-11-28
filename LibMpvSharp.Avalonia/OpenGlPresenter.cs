@@ -55,6 +55,7 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
                 _context.Update();
                 _context.Render(new(fb, size.Width, size.Height),
                     new() { FlipY = true, DisableTargetTimeBlocking = true });
+                _context.ReportSwap();
             }
             catch (Exception e) { presenter.ReportError(e); }
         }
