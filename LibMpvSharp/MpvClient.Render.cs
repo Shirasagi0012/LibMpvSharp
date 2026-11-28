@@ -5,8 +5,6 @@ namespace LibMpvSharp;
 
 public sealed unsafe partial class MpvClient
 {
-    internal bool FrameTargetsUseNanoseconds { get; private set; }
-
     public long GetTimeMicroseconds()
     {
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
@@ -239,10 +237,6 @@ public sealed unsafe partial class MpvClient
 
     private mpv_render_context* CreateNativeRenderContext(mpv_render_param* parameters, string operationName)
     {
-        // Read client properties before creating the render context, outside the render loop.
-        TryGetPropertyString("mpv-version", out var version);
-        FrameTargetsUseNanoseconds = HasNanosecondFrameTargets(version);
-
         mpv_render_context* nativeCtx = null;
         int rc = NativeMethods.mpv_render_context_create(&nativeCtx, (mpv_handle*)_handle.DangerousGetHandle(), parameters);
         MpvException.ThrowIfFailed(rc, operationName);
@@ -251,18 +245,6 @@ public sealed unsafe partial class MpvClient
             throw new MpvException(MpvError.Generic, $"{operationName} returned a null mpv_render_context.");
 
         return nativeCtx;
-    }
-
-    internal static bool HasNanosecondFrameTargets(string? mpvVersion)
-    {
-        // mpv c82c55b4b9 changed vo_frame.pts to ns. These builds expose it directly
-        // as target_time. For other builds follow render.h's mpv_get_time_us contract.
-        if (mpvVersion is null || !mpvVersion.StartsWith("mpv ", StringComparison.Ordinal))
-            return false;
-
-        var version = mpvVersion.AsSpan(4).TrimStart('v');
-        return version is "0.37.0" or "0.38.0" or "0.39.0" or "0.40.0" or "0.41.0" or "0.42.0"
-            or "0.42.0-dev-g1eab28e7b";
     }
 
     private static void ValidateRenderer(MpvVideoRenderer renderer)

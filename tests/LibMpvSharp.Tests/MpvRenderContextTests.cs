@@ -4,17 +4,6 @@ namespace LibMpvSharp.Tests;
 
 public sealed class MpvRenderContextTests
 {
-    [Theory]
-    [InlineData("mpv v0.36.0", false)]
-    [InlineData("mpv 0.37.0", true)]
-    [InlineData("mpv v0.42.0", true)]
-    [InlineData("mpv v0.42.0-dev-g1eab28e7b", true)]
-    [InlineData("mpv v0.42.0-dev-gabcdef123", false)]
-    [InlineData("mpv 0.43.0", false)]
-    [InlineData(null, false)]
-    public void FrameTimeUnitMatchesKnownNativeBuilds(string? version, bool nanoseconds) =>
-        Assert.Equal(nanoseconds, MpvClient.HasNanosecondFrameTargets(version));
-
     [Fact]
     public void ValidationAndLifecycleGuards_WorkAsExpected()
     {

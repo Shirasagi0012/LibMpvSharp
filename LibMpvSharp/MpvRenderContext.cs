@@ -83,7 +83,8 @@ public abstract unsafe class MpvRenderContext : IDisposable
             return false;
         }
 
-        long targetTimeUs = _owner.FrameTargetsUseNanoseconds ? nativeInfo.target_time / 1000 : nativeInfo.target_time;
+        // The pinned libmpv copies vo_frame.pts (nanoseconds) into target_time.
+        long targetTimeUs = nativeInfo.target_time / 1_000;
         frameInfo = new MpvRenderFrameInfo((MpvRenderFrameInfoFlags)nativeInfo.flags, targetTimeUs);
         return true;
     }
