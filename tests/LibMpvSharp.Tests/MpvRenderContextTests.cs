@@ -4,6 +4,17 @@ namespace LibMpvSharp.Tests;
 
 public sealed class MpvRenderContextTests
 {
+    [Theory]
+    [InlineData("mpv v0.36.0", false)]
+    [InlineData("mpv 0.37.0", true)]
+    [InlineData("mpv v0.42.0", true)]
+    [InlineData("mpv v0.42.0-dev-g1eab28e7b", true)]
+    [InlineData("mpv v0.42.0-dev-gabcdef123", false)]
+    [InlineData("mpv 0.43.0", false)]
+    [InlineData(null, false)]
+    public void FrameTimeUnitMatchesKnownNativeBuilds(string? version, bool nanoseconds) =>
+        Assert.Equal(nanoseconds, MpvClient.HasNanosecondFrameTargets(version));
+
     [Fact]
     public void ValidationAndLifecycleGuards_WorkAsExpected()
     {
@@ -90,6 +101,7 @@ public sealed class MpvRenderContextTests
         // Next frame info and idle render / skip / report swap
         Assert.True(render.TryGetNextFrameInfo(out MpvRenderFrameInfo frameInfo));
         Assert.False(frameInfo.HasFrame);
+        Assert.Equal(0, frameInfo.TargetTimeMicroseconds);
 
         _ = render.Update();
         byte[] buffer = new byte[16 * 4 * 16];
@@ -117,6 +129,7 @@ public sealed class MpvRenderContextTests
 
         render.SetUpdateCallback(() => updateSignal.Set());
 
+        long loadStartUs = client.GetTimeMicroseconds();
         await client.CommandAsync("loadfile", "av://lavfi:color=c=red:s=64x32:d=2").WaitAsync(TimeSpan.FromSeconds(5));
 
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
@@ -135,6 +148,7 @@ public sealed class MpvRenderContextTests
         Assert.True(hasFrame, "Timed out waiting for software renderer frame.");
         Assert.True(render.TryGetNextFrameInfo(out MpvRenderFrameInfo info));
         Assert.True(info.HasFrame);
+        Assert.InRange(info.TargetTimeMicroseconds, loadStartUs, client.GetTimeMicroseconds() + 1_000_000);
 
         const int width = 64;
         const int height = 32;

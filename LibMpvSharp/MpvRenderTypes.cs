@@ -26,6 +26,11 @@ public enum MpvRenderFrameInfoFlags : ulong
     BlockVsync = mpv_render_frame_info_flag.MPV_RENDER_FRAME_INFO_BLOCK_VSYNC,
 }
 
+/// <param name="Flags">Flags describing the pending frame.</param>
+/// <param name="TargetTimeMicroseconds">Absolute display time on the <see cref="MpvClient.GetTimeMicroseconds"/>
+/// clock, or zero when the frame has no target time.</param>
+/// <remarks>The binding converts nanoseconds for known affected mpv builds. Other builds
+/// are expected to supply microseconds as specified by the libmpv render API.</remarks>
 public readonly record struct MpvRenderFrameInfo(
     MpvRenderFrameInfoFlags Flags,
     long TargetTimeMicroseconds)

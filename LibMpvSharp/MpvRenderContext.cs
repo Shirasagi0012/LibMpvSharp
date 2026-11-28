@@ -83,7 +83,8 @@ public abstract unsafe class MpvRenderContext : IDisposable
             return false;
         }
 
-        frameInfo = new MpvRenderFrameInfo((MpvRenderFrameInfoFlags)nativeInfo.flags, nativeInfo.target_time);
+        long targetTimeUs = _owner.FrameTargetsUseNanoseconds ? nativeInfo.target_time / 1000 : nativeInfo.target_time;
+        frameInfo = new MpvRenderFrameInfo((MpvRenderFrameInfoFlags)nativeInfo.flags, targetTimeUs);
         return true;
     }
 
