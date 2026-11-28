@@ -7,11 +7,12 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../LibMpvSharp.Avalonia/LibMpvSharp.Avalonia.csproj" />
-    <PackageReference Include="Avalonia.Desktop" Version="[12.2.0]" />
+    <PackageReference Include="Avalonia.Desktop" Version="[$(AvaloniaHdrVersion)]" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <Using Include="Xunit" />
+    <None Update="Media/*.mkv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="../../eng/native/NativeRuntime.props" />
 </Project>

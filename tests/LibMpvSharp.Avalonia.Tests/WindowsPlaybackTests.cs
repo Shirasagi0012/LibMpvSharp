@@ -9,7 +9,7 @@ using Xunit.Sdk;
 
 namespace LibMpvSharp.Avalonia.Tests;
 
-public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClassFixture<WindowsDesktop>
+public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop, Xunit.Abstractions.ITestOutputHelper output) : IClassFixture<WindowsDesktop>
 {
     [WindowsTheory]
     [InlineData(MpvAvaloniaBackend.CompositionSurface)]

@@ -9,8 +9,10 @@
 
   <ItemGroup>
     <ProjectReference Include="../LibMpvSharp/LibMpvSharp.csproj" />
-    <PackageReference Include="Avalonia" Version="[12.2.0]" />
-    <PackageReference Include="Avalonia.Skia" Version="[12.2.0]" />
+    <PackageReference Include="Avalonia" Version="[$(AvaloniaHdrVersion)]" />
+    <PackageReference Include="Avalonia.Skia" Version="[$(AvaloniaHdrVersion)]" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
+    <InternalsVisibleTo Include="LibMpvSharp.Avalonia.Tests" />
   </ItemGroup>
 </Project>

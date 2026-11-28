@@ -259,11 +259,21 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler
             {
                 using var backend = new GRBackendTexture(props.Width, props.Height, false,
                     new GRGlTextureInfo((uint)_external.TextureType, (uint)_external.TextureId, (uint)_external.InternalFormat));
+                using var colorSpace = Frame.IsHdr ? ScRgbSource(Frame.SkiaWhiteScale) : null;
                 Image = SKImage.FromTexture(gr, backend,
-                    props.TopLeftOrigin ? GRSurfaceOrigin.TopLeft : GRSurfaceOrigin.BottomLeft, SKColorType.Rgba8888)
+                    props.TopLeftOrigin ? GRSurfaceOrigin.TopLeft : GRSurfaceOrigin.BottomLeft,
+                    Frame.IsHdr ? SKColorType.RgbaF16 : SKColorType.Rgba8888, SKAlphaType.Premul, colorSpace)
                     ?? throw new InvalidOperationException("Skia could not wrap the imported GL texture.");
             }
             catch { _external.Dispose(); throw; }
+        }
+
+        private static SKColorSpace ScRgbSource(float scale)
+        {
+            // Fold the scRGB-to-UI-white gain into Skia's existing image conversion.
+            var xyz = SKColorSpaceXyz.Srgb.Values;
+            for (int i = 0; i < xyz.Length; ++i) xyz[i] *= scale;
+            return SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Linear, new SKColorSpaceXyz(xyz));
         }
 
         public void Acquire()

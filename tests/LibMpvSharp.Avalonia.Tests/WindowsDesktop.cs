@@ -5,6 +5,7 @@ namespace LibMpvSharp.Avalonia.Tests;
 
 public sealed class WindowsDesktop : IDisposable
 {
+    internal static bool Extended => Environment.GetEnvironmentVariable("LIBMPV_TEST_SDR_WINDOW") != "1";
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Thread? _thread;
@@ -22,7 +23,12 @@ public sealed class WindowsDesktop : IDisposable
         try
         {
             AppBuilder.Configure<Application>().UsePlatformDetect()
-                .With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.AngleEgl] })
+                .With(new Win32PlatformOptions
+                {
+                    RenderingMode = [Win32RenderingMode.AngleEgl],
+                    ColorMode = Extended ? Win32ColorMode.ExtendedLinear : Win32ColorMode.Standard,
+                    UseCompositionSwapChain = true
+                })
                 .SetupWithoutStarting();
             _started.SetResult();
             Dispatcher.UIThread.MainLoop(_stop.Token);

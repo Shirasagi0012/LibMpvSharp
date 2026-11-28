@@ -18,7 +18,7 @@ internal sealed class D3dProducer : FrameProducer
     private readonly string _handleType;
     public override MpvRenderContext Context => _context;
 
-    public D3dProducer(MpvClient client, byte[]? luid, string handleType)
+    public D3dProducer(MpvClient client, byte[]? luid, string handleType, MpvVideoRenderer renderer)
     {
         if (luid?.Length != 8) throw new PlatformNotSupportedException("The compositor did not supply a DXGI adapter LUID.");
         _handleType = handleType;
@@ -32,12 +32,12 @@ internal sealed class D3dProducer : FrameProducer
         {
             using var multithread = _device.QueryInterface<ID3D11Multithread>();
             multithread.SetMultithreadProtected(true);
-            _context = client.CreateD3d11RenderContext(new(_device.NativePointer));
+            _context = client.CreateD3d11RenderContext(new(_device.NativePointer) { Renderer = renderer });
         }
         catch { _device.Dispose(); throw; }
     }
 
-    public override SharedFrame Allocate(PixelSize size) => new Texture(this, size);
+    public override SharedFrame Allocate(PixelSize size, bool hdr) => new Texture(this, size, hdr);
     public override void Dispose()
     {
         _context.Dispose();
@@ -53,14 +53,14 @@ internal sealed class D3dProducer : FrameProducer
         public override PlatformHandle Handle { get; }
         public override PlatformGraphicsExternalImageProperties Properties { get; }
 
-        public Texture(D3dProducer producer, PixelSize size)
+        public Texture(D3dProducer producer, PixelSize size, bool hdr)
         {
             _producer = producer;
             var nt = producer._handleType == D3D11TextureNtHandle;
             _texture = producer._device.CreateTexture2D(new Texture2DDescription
             {
                 Width = (uint)size.Width, Height = (uint)size.Height,
-                MipLevels = 1, ArraySize = 1, Format = Format.B8G8R8A8_UNorm,
+                MipLevels = 1, ArraySize = 1, Format = hdr ? Format.R16G16B16A16_Float : Format.B8G8R8A8_UNorm,
                 SampleDescription = new(1, 0), Usage = ResourceUsage.Default,
                 BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
                 MiscFlags = ResourceOptionFlags.SharedKeyedMutex | (nt ? ResourceOptionFlags.SharedNTHandle : 0)
@@ -77,18 +77,33 @@ internal sealed class D3dProducer : FrameProducer
                 Properties = new()
                 {
                     Width = size.Width, Height = size.Height,
-                    Format = PlatformGraphicsExternalImageFormat.B8G8R8A8UNorm, TopLeftOrigin = true
+                    Format = hdr ? PlatformGraphicsExternalImageFormat.R16G16B16A16Float : PlatformGraphicsExternalImageFormat.B8G8R8A8UNorm,
+                    ColorSpace = hdr ? PlatformColorSpace.ScRgbLinear : PlatformColorSpace.Unmanaged,
+                    TopLeftOrigin = true
                 };
             }
             catch { Dispose(); throw; }
         }
 
-        public override void Render()
+        private ID3D11CommandList? _normalize;
+        private float _scale;
+
+        public override void Render(float whiteScale)
         {
             _mutex.AcquireSync(MutexKey, Timeout.Infinite);
             try
             {
                 _producer._context.Render(new(_texture.NativePointer), new() { DisableTargetTimeBlocking = true });
+                if (whiteScale != 1)
+                {
+                    if (_normalize == null || _scale != whiteScale)
+                    {
+                        _normalize?.Dispose();
+                        _normalize = D3dWhiteScale.Record(_producer._device, _texture, Size, whiteScale);
+                        _scale = whiteScale;
+                    }
+                    _producer._device.ImmediateContext.ExecuteCommandList(_normalize, true);
+                }
             }
             finally
             {
@@ -99,6 +114,7 @@ internal sealed class D3dProducer : FrameProducer
 
         public override void Dispose()
         {
+            _normalize?.Dispose();
             _ntHandle?.Dispose();
             _mutex?.Dispose();
             _texture.Dispose();

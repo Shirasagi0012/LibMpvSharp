@@ -15,6 +15,7 @@ internal sealed unsafe partial class EglProducer : FrameProducer
     private readonly bool _initializedDisplay;
     private readonly GlInterface _gl;
     private readonly MpvOpenGlRenderContext _mpv;
+    private GlWhiteScale? _normalize;
     private readonly IReadOnlyList<PlatformGraphicsDrmFormat>? _formats;
     private readonly delegate* unmanaged<nint, nint, int, nint, int*, nint> _createImage;
     private readonly delegate* unmanaged<nint, nint, int> _destroyImage;
@@ -23,7 +24,7 @@ internal sealed unsafe partial class EglProducer : FrameProducer
     public override MpvRenderContext Context => _mpv;
 
     public EglProducer(MpvClient client, bool x11, MpvNativeDisplayProvider? provider,
-        IReadOnlyList<PlatformGraphicsDrmFormat>? formats)
+        IReadOnlyList<PlatformGraphicsDrmFormat>? formats, MpvVideoRenderer renderer)
     {
         _formats = formats;
         _connection = DisplayConnection.Open(x11, provider);
@@ -57,7 +58,7 @@ internal sealed unsafe partial class EglProducer : FrameProducer
             _eglContext = eglCreateContext(_display, config, 0, contextAttrs);
             Require(_eglContext != 0 && eglMakeCurrent(_display, _surface, _surface, _eglContext) != 0, "activate the producer context");
             _gl = new GlInterface(new(GlProfileType.OpenGLES, 3, 0), eglGetProcAddress);
-            _mpv = client.CreateOpenGlRenderContext(_connection.Options(eglGetProcAddress));
+            _mpv = client.CreateOpenGlRenderContext(_connection.Options(eglGetProcAddress, renderer));
         }
         catch { Dispose(); throw; }
     }
@@ -74,10 +75,11 @@ internal sealed unsafe partial class EglProducer : FrameProducer
         if (!success) throw new InvalidOperationException($"Could not {operation} (EGL error 0x{eglGetError():X}).");
     }
 
-    public override SharedFrame Allocate(PixelSize size) => new Image(this, size);
+    public override SharedFrame Allocate(PixelSize size, bool hdr) => new Image(this, size, hdr);
 
     public override void Dispose()
     {
+        _normalize?.Dispose();
         _mpv?.Dispose();
         if (_display != 0)
         {
@@ -98,7 +100,7 @@ internal sealed unsafe partial class EglProducer : FrameProducer
         public override PlatformHandle Handle { get; }
         public override PlatformGraphicsExternalImageProperties Properties { get; }
 
-        public Image(EglProducer owner, PixelSize size)
+        public Image(EglProducer owner, PixelSize size, bool hdr)
         {
             _owner = owner;
             var gl = owner._gl;
@@ -108,7 +110,8 @@ internal sealed unsafe partial class EglProducer : FrameProducer
                 gl.BindTexture(GL_TEXTURE_2D, _texture);
                 gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                 gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size.Width, size.Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+                gl.TexImage2D(GL_TEXTURE_2D, 0, hdr ? GL_RGBA16F : GL_RGBA8, size.Width, size.Height,
+                    0, GL_RGBA, hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, 0);
                 _fbo = gl.GenFramebuffer();
                 gl.BindFramebuffer(GL_FRAMEBUFFER, _fbo);
                 gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, _texture, 0);
@@ -128,8 +131,9 @@ internal sealed unsafe partial class EglProducer : FrameProducer
 
                 var format = fourcc switch
                 {
-                    0x34324241 or 0x34324258 => PlatformGraphicsExternalImageFormat.R8G8B8A8UNorm, // AB24/XB24
-                    0x34325241 or 0x34325258 => PlatformGraphicsExternalImageFormat.B8G8R8A8UNorm, // AR24/XR24
+                    0x48344241 when hdr => PlatformGraphicsExternalImageFormat.R16G16B16A16Float, // AB4H
+                    0x34324241 or 0x34324258 when !hdr => PlatformGraphicsExternalImageFormat.R8G8B8A8UNorm, // AB24/XB24
+                    0x34325241 or 0x34325258 when !hdr => PlatformGraphicsExternalImageFormat.B8G8R8A8UNorm, // AR24/XR24
                     _ => throw new NotSupportedException($"Unsupported DMA-BUF DRM format 0x{fourcc:X}.")
                 };
                 _fds = new int[planes];
@@ -149,6 +153,7 @@ internal sealed unsafe partial class EglProducer : FrameProducer
                 Properties = new()
                 {
                     Width = size.Width, Height = size.Height, Format = format, TopLeftOrigin = true,
+                    ColorSpace = hdr ? PlatformColorSpace.ScRgbLinear : PlatformColorSpace.Unmanaged,
                     DmaBufProperties = new()
                     {
                         DrmFormat = drm.Format, DrmModifier = drm.Modifier, PlaneCount = planes,
@@ -159,10 +164,12 @@ internal sealed unsafe partial class EglProducer : FrameProducer
             catch { Dispose(); throw; }
         }
 
-        public override void Render()
+        public override void Render(float whiteScale)
         {
-            _owner._mpv.Render(new(_fbo, Properties.Width, Properties.Height, GL_RGBA8),
+            _owner._mpv.Render(new(_fbo, Properties.Width, Properties.Height, IsHdr ? GL_RGBA16F : GL_RGBA8),
                 new() { DisableTargetTimeBlocking = true });
+            if (whiteScale != 1)
+                (_owner._normalize ??= new(_owner._gl)).Apply(_fbo, Size, whiteScale);
             _owner._gl.Finish();
         }
 

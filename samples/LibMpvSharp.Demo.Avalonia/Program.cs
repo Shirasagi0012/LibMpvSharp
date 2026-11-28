@@ -9,7 +9,16 @@ internal static class Program
         .UsePlatformDetect()
         .UseWaylandWithFallback()
         .LogToTrace()
-        .With(new Win32PlatformOptions() { UseCompositionSwapChain = true })
+        .With(new Win32PlatformOptions { ColorMode = Win32ColorMode.ExtendedLinear, UseCompositionSwapChain = true })
+        .With(new WaylandPlatformOptions
+        {
+            ColorPresentationPreferences =
+            [
+                WaylandColorPresentationMode.LinearRelative, WaylandColorPresentationMode.LinearPerceptual,
+                WaylandColorPresentationMode.WindowsScRgbRelative, WaylandColorPresentationMode.WindowsScRgbPerceptual,
+                WaylandColorPresentationMode.PqRelative, WaylandColorPresentationMode.PqPerceptual
+            ]
+        })
 #if DEBUG
         .WithDeveloperTools()
 #endif

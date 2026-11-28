@@ -1,5 +1,8 @@
 <Project>
   <PropertyGroup>
+    <AvaloniaHdrVersion>12.2.0-a3417ca</AvaloniaHdrVersion>
+    <AvaloniaHdrFeed Condition="'$(AvaloniaHdrFeed)' == ''">$(MSBuildThisFileDirectory)artifacts/avalonia-hdr</AvaloniaHdrFeed>
+    <RestoreAdditionalProjectSources Condition="Exists('$(AvaloniaHdrFeed)')">$(RestoreAdditionalProjectSources);$(AvaloniaHdrFeed)</RestoreAdditionalProjectSources>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

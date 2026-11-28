@@ -12,9 +12,9 @@
   <ItemGroup>
     <ProjectReference Include="../../LibMpvSharp.Avalonia/LibMpvSharp.Avalonia.csproj" />
     <ProjectReference Include="../LibMpvSharp.Demo.Shared/LibMpvSharp.Demo.Shared.csproj" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
-    <PackageReference Include="Avalonia.Wayland" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaHdrVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaHdrVersion)" />
+    <PackageReference Include="Avalonia.Wayland" Version="$(AvaloniaHdrVersion)" />
     <PackageReference Include="AvaloniaUI.DiagnosticsSupport" Version="2.2.3" Condition="'$(Configuration)' == 'Debug'" />
   </ItemGroup>
 </Project>

@@ -31,8 +31,6 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
     private bool _surfaceUpdateScheduled;
     private PixelSize _surfaceFrameSize;
 
-    internal bool IsSkia => skia;
-
     public override async Task StartAsync(CancellationToken cancellation)
     {
         var compositor = View.Compositor;
@@ -96,7 +94,7 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
     {
         try
         {
-            using var producer = FrameProducer.Create(Client, interop, x11, display);
+            using var producer = FrameProducer.Create(Client, interop, x11, display, Renderer);
             Volatile.Write(ref _renderContext, producer.Context);
             producer.Context.SetUpdateCallback(() => _wake.Set());
             RenderFrames(producer, interop);
@@ -130,17 +128,24 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
 
                 PixelSize size;
                 lock (_sizeLock) size = _size;
+                var target = Hdr?.Requested;
+                var hdr = target != null;
+                float whiteScale = target?.ScRgbScale ?? 1;
+                float skiaScale = skia ? whiteScale : 1;
                 if (slot == null)
                 {
-                    slot = new FrameSlot(producer.Allocate(size));
+                    slot = new FrameSlot(producer.Allocate(size, hdr));
+                    slot.Frame.SkiaWhiteScale = skiaScale;
                     slots.Add(slot);
                 }
-                PrepareSlot(slot, size, producer, interop);
-                slot.Frame.Render();
+                PrepareSlot(slot, size, hdr, skiaScale, producer, interop);
+                Hdr?.Options.Apply(target);
+                slot.Frame.Render(skia ? 1 : whiteScale);
                 if (_skia != null)
                     _skia.Publish(slot);
                 else
                     PublishSurfaceSlot(slot);
+                Hdr?.Report(hdr);
                 _initialized.TrySetResult();
             }
         }
@@ -165,14 +170,18 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
         }
     }
 
-    private void PrepareSlot(FrameSlot slot, PixelSize size, FrameProducer producer, ICompositionGpuInterop interop)
+    private void PrepareSlot(FrameSlot slot, PixelSize size, bool hdr, float skiaScale, FrameProducer producer, ICompositionGpuInterop interop)
     {
         var previous = slot.Frame;
-        var resized = previous.Size != size;
-        if (!resized && (_skia != null || slot.Imported != null)) return;
+        var replace = previous.Size != size || previous.IsHdr != hdr || previous.SkiaWhiteScale != skiaScale;
+        if (!replace && (_skia != null || slot.Imported != null)) return;
 
-        // Only this free slot changes size. The ready and displayed frames keep their imports.
-        if (resized) slot.Frame = producer.Allocate(size);
+        // Only reallocate a free slot. The ready and displayed frames keep their imports.
+        if (replace)
+        {
+            slot.Frame = producer.Allocate(size, hdr);
+            slot.Frame.SkiaWhiteScale = skiaScale;
+        }
         try
         {
             if (_skia != null)
@@ -183,7 +192,7 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
         }
         finally
         {
-            if (resized) previous.Dispose();
+            if (replace) previous.Dispose();
         }
     }
 

@@ -18,9 +18,12 @@ Modern C# bindings and UI video presenters for mainline `libmpv` targeting .NET 
 
 ## Build and Run
 
-With the .NET 11 SDK installed, stage the locked Windows runtime and run the full solution tests or demos:
+On the `avalonia-hdr` branch the Avalonia projects use desktop packages built from HdrPort commit
+`a3417cae7c8fcb1823a040ce227fcfcd7edb0522`. With the .NET 11 SDK installed, prepare the local
+Avalonia feed from a checkout containing that commit, then stage libmpv and build:
 
 ```sh
+python eng/avalonia/prepare.py /path/to/Avalonia-HdrPort
 python eng/native/prepare.py fetch --flavor lgpl --rid win-x64
 dotnet build LibMpvSharp.slnx
 dotnet test LibMpvSharp.slnx
@@ -34,6 +37,34 @@ dotnet run --project samples/LibMpvSharp.Demo.Wpf
 ```
 
 Tests and samples import `eng/native/NativeRuntime.props`, which copies staged assets from `artifacts/native/{flavor}/{rid}/` to the output directory. Pass `-p:MpvNativeFlavor=GPL` to test against a staged GPL build. On `win-x64`, an existing `artifacts/libmpv-ci/` folder is also recognized as a local fallback.
+
+## Avalonia HDR playback
+
+`MpvVideoView.HdrMode` defaults to `Auto`. The managed presenters observe the decoded video's transfer
+function and the window's actual composition format. PQ and HLG can use FP16 on an extended-range window.
+Set `HdrMode="Sdr"` to use the ordinary playback path. Bind to `IsHdrOutputActive` to see when a
+managed presenter submits HDR. `NativeWindow` gives mpv's native VO control of its own output.
+
+Enable `Win32ColorMode.ExtendedLinear` on an ANGLE composition window. On Wayland, configure the
+fork's `ColorPresentationPreferences` on the EGL window-surface backend. The Avalonia demo sets both.
+Windows Auto prefers the Skia custom visual. Linux Auto starts with OpenGL and can try shared-image
+interop. The Linux shared-texture paths require export and import of the same FP16 DRM format
+(`AB4H`) and modifier. X11 and ordinary 8-bit windows play HDR material through mpv's SDR path.
+
+The player uses the current window white and headroom for client-side BT.2390 tone mapping. A valid
+MaxCLL selects static peak metadata. Other sources use mpv's automatic peak detection. A relative
+window with no absolute white uses 203 nits as its reference. With platform-owned perceptual mapping,
+the player preserves the HDR range for the compositor. Color settings on the borrowed client are
+restored when leaving HDR. mpv's empty default `target-gamut` restores as its writable equivalent
+`auto`. Avalonia handles the final display transform.
+
+The local Avalonia packages are in `artifacts/avalonia-hdr`. An existing local feed can be selected
+with `-p:AvaloniaHdrFeed=/path/to/feed`. Applications consuming `LibMpvSharp.Avalonia` must also
+add that feed to their NuGet sources. The Windows-built feed covers Windows and Linux desktop use.
+
+The Windows playback tests read FP16 pixels after composition. They exercise a tagged HDR10 gray
+ladder, out-of-sRGB red, HLG, OSD white and transitions back to SDR. Set
+`LIBMPV_TEST_SDR_WINDOW=1` to exercise a standard window on an HDR-enabled monitor.
 
 ## Native Runtimes and NuGet Packaging
 

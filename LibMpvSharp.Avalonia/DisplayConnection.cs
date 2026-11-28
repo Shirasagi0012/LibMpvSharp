@@ -5,8 +5,9 @@ namespace LibMpvSharp.Avalonia;
 internal sealed partial class DisplayConnection(bool x11, nint handle, bool owned) : IDisposable
 {
     public nint Handle => handle;
-    public MpvOpenGlInitOptions Options(Func<string, nint> resolve) => new(resolve)
+    public MpvOpenGlInitOptions Options(Func<string, nint> resolve, MpvVideoRenderer renderer) => new(resolve)
     {
+        Renderer = renderer,
         X11Display = x11 ? handle : 0,
         WaylandDisplay = x11 ? 0 : handle
     };

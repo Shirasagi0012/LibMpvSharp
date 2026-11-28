@@ -24,6 +24,22 @@ permissions:
   actions: read
 
 jobs:
+  avalonia:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build pinned Avalonia desktop packages
+        run: python eng/avalonia/prepare.py https://github.com/shirasagi0012/Avalonia.git
+      - uses: actions/upload-artifact@v7
+        with:
+          name: avalonia-hdr-feed
+          path: artifacts/avalonia-hdr/*.nupkg
+          compression-level: 0
+          if-no-files-found: error
+
   native:
     runs-on: ubuntu-latest
     outputs:
@@ -66,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   verify:
-    needs: native
+    needs: [native, avalonia]
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -85,6 +101,10 @@ jobs:
         with:
           name: native-feed
           path: artifacts/packages
+      - uses: actions/download-artifact@v8
+        with:
+          name: avalonia-hdr-feed
+          path: artifacts/avalonia-hdr
       - name: Run tests against the local feed
         run: dotnet test LibMpvSharp.slnx -p:UseNativeNuGet=true
       - name: Verify RID publish
@@ -107,6 +127,10 @@ jobs:
         with:
           name: native-feed
           path: artifacts/packages
+      - uses: actions/download-artifact@v8
+        with:
+          name: avalonia-hdr-feed
+          path: artifacts/avalonia-hdr
       - name: Pack and inspect managed libraries
         env:
           MANAGED_VERSION: ${{ inputs.version }}

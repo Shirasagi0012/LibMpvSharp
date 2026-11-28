@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -24,6 +26,10 @@ public sealed class MpvVideoView : Control
         AvaloniaProperty.Register<MpvVideoView, MpvClient?>(nameof(Client));
     public static readonly StyledProperty<MpvAvaloniaBackend> BackendProperty =
         AvaloniaProperty.Register<MpvVideoView, MpvAvaloniaBackend>(nameof(Backend));
+    public static readonly StyledProperty<MpvHdrMode> HdrModeProperty =
+        AvaloniaProperty.Register<MpvVideoView, MpvHdrMode>(nameof(HdrMode));
+    public static readonly DirectProperty<MpvVideoView, bool> IsHdrOutputActiveProperty =
+        AvaloniaProperty.RegisterDirect<MpvVideoView, bool>(nameof(IsHdrOutputActive), v => v.IsHdrOutputActive);
     public static readonly StyledProperty<string> NativeVoProperty =
         AvaloniaProperty.Register<MpvVideoView, string>(nameof(NativeVo), "gpu-next");
     public static readonly StyledProperty<MpvNativeDisplayProvider?> NativeDisplayProviderProperty =
@@ -42,14 +48,19 @@ public sealed class MpvVideoView : Control
     private Control? _child;
     private CancellationTokenSource? _transition;
     private bool _scheduled, _dirty;
-    private (Presenter Source, Exception Error)? _failure;
+    private Exception? _failure;
+    private readonly HashSet<(MpvAvaloniaBackend Backend, bool Hdr)> _failedAttempts = [];
     private MpvAvaloniaBackend? _active;
-    private bool _ready;
+    private bool _ready, _hdrActive;
     private Exception? _error;
 
     /// <summary>The caller owns and initializes the client.</summary>
     public MpvClient? Client { get => GetValue(ClientProperty); set => SetValue(ClientProperty, value); }
     public MpvAvaloniaBackend Backend { get => GetValue(BackendProperty); set => SetValue(BackendProperty, value); }
+    public MpvHdrMode HdrMode { get => GetValue(HdrModeProperty); set => SetValue(HdrModeProperty, value); }
+    /// <summary>Whether the managed presenter is submitting extended-linear HDR video.</summary>
+    public bool IsHdrOutputActive => _hdrActive;
+    internal void SetHdrActive(bool active) => SetAndRaise(IsHdrOutputActiveProperty, ref _hdrActive, active);
     public string NativeVo { get => GetValue(NativeVoProperty); set => SetValue(NativeVoProperty, value); }
     public MpvNativeDisplayProvider? NativeDisplayProvider { get => GetValue(NativeDisplayProviderProperty); set => SetValue(NativeDisplayProviderProperty, value); }
     public MpvAvaloniaBackend? ActiveBackend => _active;
@@ -88,11 +99,18 @@ public sealed class MpvVideoView : Control
         base.OnDetachedFromVisualTree(e);
     }
 
+    public override void Render(DrawingContext context)
+    {
+        base.Render(context);
+        (_starting ?? _presenter)?.Hdr?.ObserveSurface(context);
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == ClientProperty || change.Property == BackendProperty ||
             change.Property == NativeDisplayProviderProperty ||
+            (change.Property == HdrModeProperty && Backend != MpvAvaloniaBackend.NativeWindow) ||
             (change.Property == NativeVoProperty && Backend == MpvAvaloniaBackend.NativeWindow))
             Schedule();
         if (change.Property == BoundsProperty) (_starting ?? _presenter)?.Redraw();
@@ -130,12 +148,16 @@ public sealed class MpvVideoView : Control
     internal void Failed(Presenter presenter, Exception error)
     {
         if (_dirty || (presenter != _presenter && presenter != _starting)) return;
-        Schedule();
-        _failure = (presenter, error);
+        Schedule(resetFailures: false);
+        _failedAttempts.Add((presenter.Backend, true));
+        if (presenter.Hdr?.Requested == null)
+            _failedAttempts.Add((presenter.Backend, false));
+        _failure = error;
     }
 
-    private void Schedule()
+    private void Schedule(bool resetFailures = true)
     {
+        if (resetFailures) _failedAttempts.Clear();
         SetAndRaise(LastErrorProperty, ref _error, null);
         _dirty = true;
         _failure = null;
@@ -181,7 +203,7 @@ public sealed class MpvVideoView : Control
         {
             try
             {
-                if (old != null) await old.DisposeAsync();
+                if (old != null) await old.CloseAsync();
                 if (_suspended != null && _suspended.Client != Client) await ResumeVideo();
             }
             finally
@@ -193,31 +215,35 @@ public sealed class MpvVideoView : Control
         token.ThrowIfCancellationRequested();
         // A detached view keeps its client's selection suspended until a replacement VO exists.
         if (next == null) return;
-        if (failure is { } failed && (Backend != MpvAvaloniaBackend.Auto || failed.Source is not GpuPresenter))
-            throw failed.Error;
         if (_suspended == null)
             _suspended = await Task.Run(() => SuspendedVideo.Capture(next));
 
-        await AttachAsync(next, failure?.Source, token);
+        await AttachAsync(next, failure, token);
     }
 
-    private async Task AttachAsync(MpvClient next, Presenter? failedSource, CancellationToken token)
+    private async Task AttachAsync(MpvClient next, Exception? failure, CancellationToken token)
     {
-        MpvAvaloniaBackend[] candidates = Backend != MpvAvaloniaBackend.Auto
-            ? [Backend]
-            : !OperatingSystem.IsWindows()
-                ? [MpvAvaloniaBackend.OpenGl]
-                : failedSource switch
-                {
-                    GpuPresenter { IsSkia: true } => [MpvAvaloniaBackend.CompositionSurface, MpvAvaloniaBackend.OpenGl],
-                    GpuPresenter => [MpvAvaloniaBackend.OpenGl],
-                    _ => [MpvAvaloniaBackend.SkiaCustomVisual, MpvAvaloniaBackend.CompositionSurface, MpvAvaloniaBackend.OpenGl]
-                };
+        var volume = _root?.PlatformImpl?.TryGetFeature<IPlatformSurfaceColorVolumeFeature>();
+        MpvAvaloniaBackend[] candidates = Backend != MpvAvaloniaBackend.Auto ? [Backend]
+            : OperatingSystem.IsWindows()
+                ? [MpvAvaloniaBackend.SkiaCustomVisual, MpvAvaloniaBackend.CompositionSurface, MpvAvaloniaBackend.OpenGl]
+                : [MpvAvaloniaBackend.OpenGl];
 
-        MpvAvaloniaBackend backend = candidates[0];
-        for (int i = 0; i < candidates.Length; i++)
+        var attempts = new List<(MpvAvaloniaBackend Backend, bool Hdr)>();
+        if (HdrMode == MpvHdrMode.Auto && volume != null && Backend != MpvAvaloniaBackend.NativeWindow)
         {
-            backend = candidates[i];
+            attempts.AddRange(candidates.Select(b => (b, true)));
+            if (Backend == MpvAvaloniaBackend.Auto && OperatingSystem.IsLinux())
+                attempts.AddRange([(MpvAvaloniaBackend.SkiaCustomVisual, true), (MpvAvaloniaBackend.CompositionSurface, true)]);
+        }
+        attempts.AddRange(candidates.Select(b => (b, false)));
+        attempts.RemoveAll(_failedAttempts.Contains);
+        if (attempts.Count == 0)
+            throw failure ?? new PlatformNotSupportedException("No compatible video presenter.");
+        MpvAvaloniaBackend backend = attempts[0].Backend;
+        for (int i = 0; i < attempts.Count; i++)
+        {
+            backend = attempts[i].Backend;
             Presenter presenter = backend switch
             {
                 MpvAvaloniaBackend.OpenGl => new OpenGlPresenter(this, next),
@@ -229,6 +255,9 @@ public sealed class MpvVideoView : Control
             try
             {
                 _starting = presenter;
+                presenter.Backend = backend;
+                if (attempts[i].Hdr)
+                    presenter.Hdr = new(this, presenter, _root!, volume!);
                 if (backend != MpvAvaloniaBackend.NativeWindow)
                     await Task.Run(() => next.SetProperty("vo", "libmpv"));
                 token.ThrowIfCancellationRequested();
@@ -238,15 +267,16 @@ public sealed class MpvVideoView : Control
                 await ResumeVideo();
                 break;
             }
-            catch (Exception) when (i < candidates.Length - 1 && !token.IsCancellationRequested)
+            catch (Exception) when (i < attempts.Count - 1 && !token.IsCancellationRequested)
             {
+                _failedAttempts.Add(attempts[i]);
                 _presenter = null;
-                await presenter.DisposeAsync();
+                await presenter.CloseAsync();
             }
             catch
             {
                 _presenter = null;
-                await presenter.DisposeAsync();
+                await presenter.CloseAsync();
                 throw;
             }
             finally { _starting = null; }
@@ -281,6 +311,14 @@ internal abstract class Presenter(MpvVideoView view, MpvClient client) : IAsyncD
 {
     protected MpvVideoView View { get; } = view;
     public MpvClient Client { get; } = client;
+    internal MpvAvaloniaBackend Backend { get; set; }
+    internal HdrPlayback? Hdr { get; set; }
+    protected MpvVideoRenderer Renderer => Hdr == null ? MpvVideoRenderer.Auto : MpvVideoRenderer.GpuNext;
+    internal async ValueTask CloseAsync()
+    {
+        try { await DisposeAsync(); }
+        finally { Hdr?.Dispose(); }
+    }
     public abstract Task StartAsync(CancellationToken cancellation);
     public abstract void Redraw();
     public abstract ValueTask DisposeAsync();
