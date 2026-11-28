@@ -35,6 +35,15 @@ internal abstract class SharedFrame : IDisposable
 {
     public abstract PlatformHandle Handle { get; }
     public abstract PlatformGraphicsExternalImageProperties Properties { get; }
+    public PixelSize Size => new(Properties.Width, Properties.Height);
+
+    // mpv has already rendered the video and any letterboxing into this frame.
+    public static Rect Fit(PixelSize frame, Size viewport)
+    {
+        var scale = Math.Min(viewport.Width / frame.Width, viewport.Height / frame.Height);
+        return new Rect(viewport).CenterRect(new Rect(0, 0, frame.Width * scale, frame.Height * scale));
+    }
+
     public bool Keyed => Handle.HandleDescriptor != DmaBufFileDescriptor;
     internal uint MutexKey { get; set; }
     public abstract void Render();

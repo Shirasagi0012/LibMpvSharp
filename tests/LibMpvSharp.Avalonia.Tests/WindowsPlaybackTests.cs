@@ -36,6 +36,81 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
             }
         }));
 
+    [WindowsTheory]
+    [InlineData(MpvAvaloniaBackend.CompositionSurface)]
+    [InlineData(MpvAvaloniaBackend.SkiaCustomVisual)]
+    public Task ContinuesPresentingDuringResize(MpvAvaloniaBackend backend) => desktop.Run(() =>
+        WithWindow(backend, async (window, view, client, path) =>
+        {
+            await WaitReady(view, backend);
+            await Task.Run(() => client.Command("loadfile", path));
+            await CheckColorBars(view);
+
+            var changes = await SampleResize(window, view, 540, 84);
+            Assert.True(changes >= 2, $"Only {changes} video pattern changes during continuous resize.");
+
+            await Task.Run(() =>
+            {
+                client.SetProperty("pause", true);
+                client.Command("seek", "0", "absolute+exact");
+            });
+            await CheckColorBars(view);
+            Assert.Equal(0, await SampleResize(window, view, 256, 50));
+            await CheckColorBars(view);
+
+            var resizing = ResizeWindow(window, 400, 36);
+            var other = backend == MpvAvaloniaBackend.SkiaCustomVisual
+                ? MpvAvaloniaBackend.CompositionSurface : MpvAvaloniaBackend.SkiaCustomVisual;
+            await Task.Delay(60);
+            view.Backend = other;
+            await Task.WhenAll(resizing, WaitReady(view, other));
+            await CheckColorBars(view);
+
+            window.Width += 48;
+            window.Close();
+            await Until(() => view.ActiveBackend == null, "the resized presenter to detach", view);
+        }, animateBars: true));
+
+    private static async Task<int> SampleResize(Window window, MpvVideoView view, double width, int steps)
+    {
+        var visual = ElementComposition.GetElementVisual(view)!;
+        var resizing = ResizeWindow(window, width, steps);
+        int changes = 0;
+        bool? previous = null;
+        try
+        {
+            while (!resizing.IsCompleted)
+            {
+                if (view.LastError != null) throw view.LastError;
+                using var pixels = await Snapshot(visual);
+                int x = pixels.Width / 2, y = pixels.Height / 3;
+                int videoWidth = Enumerable.Range(0, pixels.Width).Count(i => IsColorBar(pixels.GetPixel(i, y)));
+                int videoHeight = Enumerable.Range(0, pixels.Height).Count(i => IsColorBar(pixels.GetPixel(x, i)));
+                Assert.True(videoHeight > 0 && Math.Abs(videoWidth - videoHeight * 4.0 / 3) <= 4,
+                    $"{view.ActiveBackend} drew {videoWidth}x{videoHeight} of 4:3 video in a {pixels.Width}x{pixels.Height} snapshot.");
+
+                bool green = pixels.GetPixel(x, y).Green > 160;
+                if (previous.HasValue && green != previous) changes++;
+                previous = green;
+                await Task.Delay(20);
+            }
+        }
+        finally { await resizing; }
+        return changes;
+    }
+
+    private static bool IsColorBar(SKColor pixel) => pixel.Red > 120 || pixel.Green > 120 || pixel.Blue > 120;
+
+    private static async Task ResizeWindow(Window window, double width, int steps)
+    {
+        double start = window.Width;
+        for (int step = 1; step <= steps; step++)
+        {
+            window.Width = start + (width - start) * step / steps;
+            await Task.Delay(12);
+        }
+    }
+
     [WindowsDesktopFact]
     public Task SwitchesAndReattachesWhilePaused() => desktop.Run(() =>
         WithWindow(MpvAvaloniaBackend.Auto, ExerciseSwitching));
@@ -61,10 +136,11 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
             await Until(() => !view.IsReady && view.ActiveBackend == null, "release of the replacement client", view);
         }));
 
-    private static async Task WithWindow(MpvAvaloniaBackend backend, Func<Window, MpvVideoView, MpvClient, string, Task> exercise)
+    private static async Task WithWindow(MpvAvaloniaBackend backend, Func<Window, MpvVideoView, MpvClient, string, Task> exercise,
+        bool animateBars = false)
     {
         var path = Path.Combine(AppContext.BaseDirectory, $"{Guid.NewGuid():N}.y4m");
-        WriteColorBars(path);
+        WriteColorBars(path, animateBars);
         using var client = new MpvClient();
         client.SetOption("vo", "libmpv");
         client.SetOption("ao", "null");
@@ -175,11 +251,7 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
         while (true)
         {
             if (view.LastError != null) throw view.LastError;
-            using var snapshot = await visual.Compositor.CreateCompositionVisualSnapshot(visual, 1);
-            using var png = new MemoryStream();
-            snapshot.Save(png, PngBitmapEncoderOptions.Default);
-            png.Position = 0;
-            using var pixels = SKBitmap.Decode(png);
+            using var pixels = await Snapshot(visual);
             var top = pixels.GetPixel(pixels.Width / 2, pixels.Height / 3);
             var bottom = pixels.GetPixel(pixels.Width / 2, pixels.Height * 2 / 3);
             var correct = secondPattern
@@ -191,7 +263,8 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
             if (margin > 4)
             {
                 var edge = pixels.GetPixel(margin - 3, pixels.Height / 3);
-                correct &= edge.Red < 50 && edge.Green < 50 && edge.Blue < 50;
+                var inside = pixels.GetPixel(margin + 3, pixels.Height / 3);
+                correct &= edge.Red < 50 && edge.Green < 50 && edge.Blue < 50 && IsColorBar(inside);
             }
             if (correct) return;
             if (time.Elapsed > TimeSpan.FromSeconds(8))
@@ -202,15 +275,25 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
         }
     }
 
-    private static void WriteColorBars(string path)
+    private static async Task<SKBitmap> Snapshot(CompositionVisual visual)
+    {
+        using var snapshot = await visual.Compositor.CreateCompositionVisualSnapshot(visual, 1);
+        using var png = new MemoryStream();
+        snapshot.Save(png, PngBitmapEncoderOptions.Default);
+        png.Position = 0;
+        return SKBitmap.Decode(png);
+    }
+
+    private static void WriteColorBars(string path, bool animateBars)
     {
         using var output = File.Create(path);
         output.Write("YUV4MPEG2 W64 H48 F25:1 Ip A1:1 C420jpeg\n"u8);
-        // Planar limited-range BT.601. Change both bars halfway through the clip.
+        // Planar limited-range BT.601. The resize test alternates both bars during playback.
         for (var frame = 0; frame < 150; frame++)
         {
             output.Write("FRAME\n"u8);
-            var planes = frame < 75
+            bool firstPattern = animateBars ? frame % 10 < 5 : frame < 75;
+            var planes = firstPattern
                 ? new[] { (1536, 81, 41), (384, 90, 240), (384, 240, 110) }
                 : new[] { (1536, 145, 210), (384, 54, 16), (384, 34, 146) };
             foreach (var (count, top, bottom) in planes)

@@ -15,20 +15,19 @@ namespace LibMpvSharp.Avalonia;
 /// in ServerCompositor.ExecuteGlobalPasses — eliminating the +1 VSync delay of SendHandlerMessage
 /// and eliminating per-frame UI-thread round-trips and CompositionBatch contention.
 /// </summary>
-internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
+internal sealed class SkiaFrames : CompositionCustomVisualHandler
 {
     private const int IdleGraceTicks = 30;
     private static readonly object WakeMessage = new();
-    private sealed record RetireAll(TaskCompletionSource Done);
+    private sealed record Retire(SharedFrame? Frame, TaskCompletionSource Done);
 
     private readonly Dictionary<SharedFrame, Texture> _textures = new();
     private readonly Action<Exception> _failed;
     private readonly Action _onSwapped;
     private readonly Lock _mailboxLock = new();
-    private readonly Queue<SharedFrame> _freeSlots = new();
-    private readonly SemaphoreSlim _freeSignal = new(0);
+    private readonly Action<FrameSlot> _returnSlot;
 
-    private SharedFrame? _ready;
+    private FrameSlot? _ready;
     private Texture? _current;
     private bool _stopped;
     private bool _clockActive;
@@ -37,68 +36,23 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
 
     public CompositionCustomVisual Visual { get; }
 
-    public SkiaFrames(Compositor compositor, Action<Exception> failed, Action onSwapped)
+    public SkiaFrames(Compositor compositor, Action<Exception> failed, Action onSwapped, Action<FrameSlot> returnSlot)
     {
         _failed = failed;
         _onSwapped = onSwapped;
+        _returnSlot = returnSlot;
         Visual = compositor.CreateCustomVisual(this);
     }
 
-    public void RegisterSlots(SharedFrame[] frames)
-    {
-        lock (_mailboxLock)
-        {
-            _freeSlots.Clear();
-            while (_freeSignal.CurrentCount > 0)
-                _freeSignal.Wait(0);
-            foreach (var f in frames)
-            {
-                _freeSlots.Enqueue(f);
-                _freeSignal.Release();
-            }
-        }
-    }
-
-    public SharedFrame? AcquireFreeSlot(CancellationToken stoppingToken)
-    {
-        while (!stoppingToken.IsCancellationRequested)
-        {
-            lock (_mailboxLock)
-            {
-                if (_freeSlots.Count > 0)
-                    return _freeSlots.Dequeue();
-                if (_ready != null)
-                {
-                    var stale = _ready;
-                    _ready = null;
-                    return stale;
-                }
-            }
-            try { _freeSignal.Wait(5, stoppingToken); }
-            catch (OperationCanceledException) { return null; }
-        }
-        return null;
-    }
-
-    public void Publish(SharedFrame frame)
+    public void Publish(FrameSlot slot)
     {
         bool needWake;
         lock (_mailboxLock)
         {
-            if (_stopped)
-            {
-                _freeSlots.Enqueue(frame);
-                _freeSignal.Release();
-                return;
-            }
-
+            if (_stopped) return;
             if (_ready != null)
-            {
-                // Recycle the unconsumed frame directly back to the producer (its MutexKey stays 1).
-                _freeSlots.Enqueue(_ready);
-                _freeSignal.Release();
-            }
-            _ready = frame;
+                _returnSlot(_ready);
+            _ready = slot;
             _idleTicks = 0;
 
             needWake = !_clockActive && !_wakeScheduled;
@@ -119,10 +73,10 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
         }
     }
 
-    public Task RetireAllAsync()
+    public Task RetireAsync(SharedFrame? frame = null)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Visual.SendHandlerMessage(new RetireAll(done));
+        Visual.SendHandlerMessage(new Retire(frame, done));
         return done.Task;
     }
 
@@ -132,12 +86,9 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
         {
             _stopped = true;
             _ready = null;
-            _freeSignal.Release();
         }
         Visual.SendHandlerMessage(this);
     }
-
-    public void Dispose() => _freeSignal.Dispose();
 
     public override void OnMessage(object message)
     {
@@ -155,18 +106,22 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
                 RegisterForNextAnimationFrameUpdate();
                 break;
 
-            case RetireAll retire:
+            case Retire retire:
                 try
                 {
-                    lock (_mailboxLock)
+                    if (retire.Frame != null)
                     {
-                        _ready = null;
-                        _freeSlots.Clear();
+                        if (_textures.Remove(retire.Frame, out var texture))
+                            texture.Dispose();
                     }
-                    _current = null;
-                    foreach (var texture in _textures.Values)
-                        texture.Dispose();
-                    _textures.Clear();
+                    else
+                    {
+                        lock (_mailboxLock) _ready = null;
+                        _current = null;
+                        foreach (var texture in _textures.Values)
+                            texture.Dispose();
+                        _textures.Clear();
+                    }
                     retire.Done.TrySetResult();
                 }
                 catch (Exception e) { retire.Done.TrySetException(e); }
@@ -222,10 +177,10 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
     {
         if (_stopped) return;
 
-        SharedFrame? nextFrame;
+        FrameSlot? nextSlot;
         lock (_mailboxLock)
         {
-            nextFrame = _ready;
+            nextSlot = _ready;
             _ready = null;
         }
 
@@ -233,7 +188,7 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
         {
             using var lease = context.TryGetFeature<ISkiaSharpApiLeaseFeature>()?.Lease()
                 ?? throw new PlatformNotSupportedException("The compositor has no Skia API lease.");
-            if (nextFrame != null)
+            if (nextSlot != null)
             {
                 var gr = lease.GrContext ?? throw new PlatformNotSupportedException("Skia is using a raster canvas.");
                 using (var api = lease.TryLeasePlatformGraphicsApi()
@@ -242,43 +197,31 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
                     var gl = api.Context as IGlContext
                         ?? throw new PlatformNotSupportedException("Skia external textures require an OpenGL compositor.");
 
-                    SharedFrame? retired = null;
-                    if (_current != null)
+                    if (!_textures.TryGetValue(nextSlot.Frame, out var texture))
                     {
-                        _current.Release();
-                        retired = _current.Frame;
-                        _current = null;
-                    }
-
-                    if (!_textures.TryGetValue(nextFrame, out var texture))
-                    {
-                        texture = new Texture(gl, gr, nextFrame);
-                        _textures.Add(nextFrame, texture);
+                        texture = new Texture(gl, gr, nextSlot);
+                        _textures.Add(nextSlot.Frame, texture);
                     }
 
                     texture.Acquire();
+                    var previous = _current;
                     _current = texture;
-
-                    if (retired != null)
+                    if (previous != null)
                     {
-                        lock (_mailboxLock)
-                        {
-                            if (!_stopped)
-                            {
-                                _freeSlots.Enqueue(retired);
-                                _freeSignal.Release();
-                            }
-                        }
+                        previous.Release();
+                        _returnSlot(previous.Slot);
                     }
                 }
             }
             if (_current != null)
             {
                 var size = EffectiveSize;
-                lease.SkCanvas.DrawImage(_current.Image, new SKRect(0, 0, (float)size.X, (float)size.Y));
+                var rect = SharedFrame.Fit(_current.Frame.Size, new Size(size.X, size.Y));
+                lease.SkCanvas.DrawImage(_current.Image,
+                    new SKRect((float)rect.X, (float)rect.Y, (float)rect.Right, (float)rect.Bottom));
             }
 
-            if (nextFrame != null)
+            if (nextSlot != null)
                 _onSwapped();
         }
         catch (Exception e)
@@ -296,20 +239,22 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler, IDisposable
         private readonly IGlExternalImageTexture _external;
         private readonly bool _keyed;
         private bool _acquired;
+        public FrameSlot Slot { get; }
         public SharedFrame Frame { get; }
         public SKImage Image { get; }
 
-        public Texture(IGlContext gl, GRContext gr, SharedFrame frame)
+        public Texture(IGlContext gl, GRContext gr, FrameSlot slot)
         {
-            Frame = frame;
+            Slot = slot;
+            Frame = slot.Frame;
             _gl = gl;
             _gr = gr;
-            _keyed = frame.Keyed;
+            _keyed = Frame.Keyed;
             var feature = gl.TryGetFeature<IGlContextExternalObjectsFeature>();
-            if (feature == null || !feature.SupportedImportableExternalImageTypes.Contains(frame.Handle.HandleDescriptor))
+            if (feature == null || !feature.SupportedImportableExternalImageTypes.Contains(Frame.Handle.HandleDescriptor))
                 throw new PlatformNotSupportedException("The Skia GL context cannot import the producer texture.");
-            var props = frame.Properties;
-            _external = feature.ImportImage(frame.Handle, props);
+            var props = Frame.Properties;
+            _external = feature.ImportImage(Frame.Handle, props);
             try
             {
                 using var backend = new GRBackendTexture(props.Width, props.Height, false,

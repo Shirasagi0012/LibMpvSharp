@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using Avalonia;
 using Avalonia.Rendering;
@@ -13,6 +14,7 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
     private readonly AutoResetEvent _wake = new(false);
     private readonly CancellationTokenSource _stopCts = new();
     private readonly TaskCompletionSource _initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly BlockingCollection<FrameSlot> _freeSlots = new();
     private readonly Lock _sizeLock = new();
     private PixelSize _size;
     private volatile bool _stopping;
@@ -24,13 +26,10 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
     private MpvRenderContext? _renderContext;
     private Task? _worker;
 
-    // 3-slot mailbox state for CompositionSurface path (avoids UI batch ping-pong and wasted copies).
     private readonly Lock _surfaceLock = new();
-    private readonly Queue<SurfaceSlot> _freeSurfaceSlots = new();
-    private readonly SemaphoreSlim _freeSurfaceSignal = new(0);
-    private SurfaceSlot? _readySurfaceSlot;
+    private FrameSlot? _readySurfaceSlot;
     private bool _surfaceUpdateScheduled;
-    private bool _surfaceRetiring;
+    private PixelSize _surfaceFrameSize;
 
     internal bool IsSkia => skia;
 
@@ -43,7 +42,7 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
         cancellation.ThrowIfCancellationRequested();
         if (skia)
         {
-            _skia = new SkiaFrames(compositor, ReportError, OnFrameSwapped);
+            _skia = new SkiaFrames(compositor, ReportError, OnFrameSwapped, _freeSlots.Add);
             _visual = _skia.Visual;
         }
         else
@@ -65,10 +64,22 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
     public override void Redraw()
     {
         if (_stopping || _visual == null) return;
-        _visual.Size = new Vector2((float)View.Bounds.Width, (float)View.Bounds.Height);
+        if (_skia != null)
+            _visual.Size = new Vector2((float)View.Bounds.Width, (float)View.Bounds.Height);
+        else
+            UpdateSurfaceBounds();
+
         lock (_sizeLock) _size = View.TargetSize;
         Interlocked.Exchange(ref _force, 1);
         _wake.Set();
+    }
+
+    private void UpdateSurfaceBounds()
+    {
+        if (_surfaceFrameSize == default) return;
+        var rect = SharedFrame.Fit(_surfaceFrameSize, View.Bounds.Size);
+        _visual!.Size = new Vector2((float)rect.Width, (float)rect.Height);
+        _visual.Offset = new Vector3((float)rect.X, (float)rect.Y, 0);
     }
 
     private void OnFrameSwapped()
@@ -88,12 +99,9 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
             using var producer = FrameProducer.Create(Client, interop, x11, display);
             Volatile.Write(ref _renderContext, producer.Context);
             producer.Context.SetUpdateCallback(() => _wake.Set());
-
-            if (_skia != null)
-                RunSkiaLoop(producer);
-            else
-                RunSurfaceLoop(producer, interop);
+            RenderFrames(producer, interop);
         }
+        catch (OperationCanceledException) when (_stopping) { }
         catch (Exception e)
         {
             if (!_initialized.TrySetException(e) && !_stopping) ReportError(e);
@@ -104,10 +112,9 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
         }
     }
 
-    private void RunSkiaLoop(FrameProducer producer)
+    private void RenderFrames(FrameProducer producer, ICompositionGpuInterop interop)
     {
-        SharedFrame[]? frames = null;
-        PixelSize allocated = default;
+        var slots = new List<FrameSlot>(SlotCount);
         try
         {
             while (true)
@@ -115,260 +122,130 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
                 _wake.WaitOne();
                 if (_stopping) break;
 
-                PixelSize size;
-                lock (_sizeLock) size = _size;
                 var force = Interlocked.Exchange(ref _force, 0) != 0;
                 if (!producer.Context.Update().HasFlag(MpvRenderUpdateFlags.Frame) && !force) continue;
 
-                if (allocated != size || frames == null)
-                {
-                    ReleaseSkiaFrames(frames);
-                    frames = new SharedFrame[SlotCount];
-                    for (int i = 0; i < frames.Length; i++)
-                        frames[i] = producer.Allocate(size);
-                    _skia!.RegisterSlots(frames);
-                    allocated = size;
-                }
-
-                var frame = _skia!.AcquireFreeSlot(_stopCts.Token);
-                if (frame == null || _stopping) break;
-
-                frame.Render();
-                _skia.Publish(frame);
-                _initialized.TrySetResult();
-            }
-        }
-        finally
-        {
-            ReleaseSkiaFrames(frames);
-        }
-    }
-
-    private void ReleaseSkiaFrames(SharedFrame[]? frames)
-    {
-        if (frames == null) return;
-        try
-        {
-            Dispatcher.UIThread.InvokeAsync(() => _skia!.RetireAllAsync()).GetAwaiter().GetResult();
-        }
-        finally
-        {
-            foreach (var frame in frames)
-                frame?.Dispose();
-        }
-    }
-
-    private void RunSurfaceLoop(FrameProducer producer, ICompositionGpuInterop interop)
-    {
-        SurfaceSlot[]? slots = null;
-        PixelSize allocated = default;
-        try
-        {
-            while (true)
-            {
-                _wake.WaitOne();
-                if (_stopping) break;
+                if (!_freeSlots.TryTake(out var slot) && slots.Count == SlotCount)
+                    slot = _freeSlots.Take(_stopCts.Token);
 
                 PixelSize size;
                 lock (_sizeLock) size = _size;
-                var force = Interlocked.Exchange(ref _force, 0) != 0;
-                if (!producer.Context.Update().HasFlag(MpvRenderUpdateFlags.Frame) && !force) continue;
-
-                if (allocated != size || slots == null)
+                if (slot == null)
                 {
-                    ReleaseSurfaceSlots(slots);
-                    slots = new SurfaceSlot[SlotCount];
-                    for (int i = 0; i < slots.Length; i++)
-                        slots[i] = new SurfaceSlot(producer.Allocate(size), interop);
-                    ImportSurfaceSlots(slots);
-                    RegisterSurfaceSlots(slots);
-                    allocated = size;
+                    slot = new FrameSlot(producer.Allocate(size));
+                    slots.Add(slot);
                 }
-
-                var slot = AcquireFreeSurfaceSlot(_stopCts.Token);
-                if (slot == null || _stopping) break;
-
+                PrepareSlot(slot, size, producer, interop);
                 slot.Frame.Render();
-                PublishSurfaceSlot(slot);
+                if (_skia != null)
+                    _skia.Publish(slot);
+                else
+                    PublishSurfaceSlot(slot);
                 _initialized.TrySetResult();
             }
         }
         finally
         {
-            ReleaseSurfaceSlots(slots);
+            try
+            {
+                if (_skia != null)
+                    Dispatcher.UIThread.InvokeAsync(() => _skia.RetireAsync()).GetAwaiter().GetResult();
+                else
+                    Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        lock (_surfaceLock) _readySurfaceSlot = null;
+                        return Task.WhenAll(slots.Select(s => s.ReleaseImportAsync()));
+                    }, DispatcherPriority.Send).GetAwaiter().GetResult();
+            }
+            finally
+            {
+                foreach (var slot in slots)
+                    slot.Frame.Dispose();
+            }
         }
     }
 
-    private void RegisterSurfaceSlots(SurfaceSlot[] slots)
+    private void PrepareSlot(FrameSlot slot, PixelSize size, FrameProducer producer, ICompositionGpuInterop interop)
+    {
+        var previous = slot.Frame;
+        var resized = previous.Size != size;
+        if (!resized && (_skia != null || slot.Imported != null)) return;
+
+        // Only this free slot changes size. The ready and displayed frames keep their imports.
+        if (resized) slot.Frame = producer.Allocate(size);
+        try
+        {
+            if (_skia != null)
+                Dispatcher.UIThread.InvokeAsync(() => _skia.RetireAsync(previous)).GetAwaiter().GetResult();
+            else
+                Dispatcher.UIThread.InvokeAsync(() => slot.ImportAsync(interop), DispatcherPriority.Send)
+                    .GetAwaiter().GetResult();
+        }
+        finally
+        {
+            if (resized) previous.Dispose();
+        }
+    }
+
+    private void PublishSurfaceSlot(FrameSlot slot)
     {
         lock (_surfaceLock)
         {
-            _surfaceRetiring = false;
-            _readySurfaceSlot = null;
-            _freeSurfaceSlots.Clear();
-            while (_freeSurfaceSignal.CurrentCount > 0)
-                _freeSurfaceSignal.Wait(0);
-            foreach (var s in slots)
-            {
-                _freeSurfaceSlots.Enqueue(s);
-                _freeSurfaceSignal.Release();
-            }
-        }
-    }
-
-    private SurfaceSlot? AcquireFreeSurfaceSlot(CancellationToken token)
-    {
-        while (!token.IsCancellationRequested)
-        {
-            lock (_surfaceLock)
-            {
-                if (_freeSurfaceSlots.Count > 0)
-                    return _freeSurfaceSlots.Dequeue();
-                if (_readySurfaceSlot != null)
-                {
-                    // Reclaim unconsumed mailbox frame (its MutexKey stays 1) so producer never stalls.
-                    var stale = _readySurfaceSlot;
-                    _readySurfaceSlot = null;
-                    return stale;
-                }
-            }
-            try { _freeSurfaceSignal.Wait(5, token); }
-            catch (OperationCanceledException) { return null; }
-        }
-        return null;
-    }
-
-    private void PublishSurfaceSlot(SurfaceSlot slot)
-    {
-        bool needSchedule;
-        lock (_surfaceLock)
-        {
-            if (_stopping || _surfaceRetiring)
-            {
-                _freeSurfaceSlots.Enqueue(slot);
-                _freeSurfaceSignal.Release();
-                return;
-            }
+            if (_stopping) return;
             if (_readySurfaceSlot != null)
-            {
-                _freeSurfaceSlots.Enqueue(_readySurfaceSlot);
-                _freeSurfaceSignal.Release();
-            }
+                _freeSlots.Add(_readySurfaceSlot);
             _readySurfaceSlot = slot;
-            needSchedule = !_surfaceUpdateScheduled;
-            if (needSchedule)
-                _surfaceUpdateScheduled = true;
+            if (_surfaceUpdateScheduled) return;
+            _surfaceUpdateScheduled = true;
         }
-
-        if (needSchedule)
-            Dispatcher.UIThread.Post(ScheduleSurfaceCompositionUpdate, DispatcherPriority.Send);
+        Dispatcher.UIThread.Post(ScheduleSurfaceCompositionUpdate, DispatcherPriority.Send);
     }
 
     private void ScheduleSurfaceCompositionUpdate()
     {
-        if (_stopping || _compositor == null)
-        {
-            lock (_surfaceLock) _surfaceUpdateScheduled = false;
-            return;
-        }
-        _compositor.RequestCompositionUpdate(OnSurfaceCompositionUpdate);
+        if (!_stopping)
+            _compositor!.RequestCompositionUpdate(OnSurfaceCompositionUpdate);
     }
 
     private void OnSurfaceCompositionUpdate()
     {
-        SurfaceSlot? slot;
+        FrameSlot? slot;
         lock (_surfaceLock)
         {
             _surfaceUpdateScheduled = false;
-            if (_stopping || _surfaceRetiring || _readySurfaceSlot == null)
-                return;
+            if (_stopping || _readySurfaceSlot == null) return;
             slot = _readySurfaceSlot;
             _readySurfaceSlot = null;
         }
 
-        if (slot.Imported == null || _surface == null)
-        {
-            ReturnSurfaceSlot(slot);
-            return;
-        }
-
-        Task updateTask;
         try
         {
-            updateTask = slot.Frame.Keyed
-                ? _surface.UpdateWithKeyedMutexAsync(slot.Imported, 1, 0)
-                : _surface.UpdateAsync(slot.Imported);
-        }
-        catch (Exception ex)
-        {
-            ReturnSurfaceSlot(slot);
-            if (!_stopping) ReportError(ex);
-            return;
-        }
-
-        // Report swap upon commit submission so mpv prepares the next frame during this
-        // VSync interval and coalesces it into the very next CompositionBatch alongside UI updates.
-        OnFrameSwapped();
-
-        slot.InFlight = updateTask.ContinueWith(t =>
-        {
-            if (!t.IsFaulted)
-                slot.Frame.MutexKey = 0;
-            else if (!_stopping)
-                ReportError(t.Exception!.InnerExceptions.Count == 1 ? t.Exception.InnerExceptions[0] : t.Exception);
-            ReturnSurfaceSlot(slot);
-        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-    }
-
-    private void ReturnSurfaceSlot(SurfaceSlot slot)
-    {
-        lock (_surfaceLock)
-        {
-            if (!_stopping && !_surfaceRetiring)
+            var size = slot.Frame.Size;
+            var update = slot.Frame.Keyed
+                ? _surface!.UpdateWithKeyedMutexAsync(slot.Imported!, 1, 0)
+                : _surface!.UpdateAsync(slot.Imported!);
+            slot.InFlight = ReturnAfterUpdateAsync(slot, update);
+            if (_surfaceFrameSize != size)
             {
-                _freeSurfaceSlots.Enqueue(slot);
-                _freeSurfaceSignal.Release();
+                _surfaceFrameSize = size;
+                UpdateSurfaceBounds();
             }
+
+            // Report submission in this composition batch so mpv can prepare its next frame.
+            OnFrameSwapped();
         }
+        catch (Exception e) { if (!_stopping) ReportError(e); }
     }
 
-    private static void ImportSurfaceSlots(SurfaceSlot[] slots)
+    private async Task ReturnAfterUpdateAsync(FrameSlot slot, Task update)
     {
-        Dispatcher.UIThread.InvokeAsync(async () =>
-        {
-            foreach (var slot in slots)
-                await slot.EnsureImportedAsync();
-        }, DispatcherPriority.Send).GetAwaiter().GetResult();
-    }
-
-    private void ReleaseSurfaceSlots(SurfaceSlot[]? slots)
-    {
-        if (slots == null) return;
-        lock (_surfaceLock)
-        {
-            _surfaceRetiring = true;
-            _readySurfaceSlot = null;
-            _freeSurfaceSlots.Clear();
-            _freeSurfaceSignal.Release();
-        }
         try
         {
-            Dispatcher.UIThread.InvokeAsync(async () =>
-            {
-                foreach (var slot in slots)
-                {
-                    try { await slot.InFlight; }
-                    catch { }
-                    if (slot.Imported != null)
-                        await slot.Imported.DisposeAsync();
-                }
-            }, DispatcherPriority.Send).GetAwaiter().GetResult();
+            await update.ConfigureAwait(false);
+            slot.Frame.MutexKey = 0;
+            _freeSlots.Add(slot);
         }
-        finally
-        {
-            foreach (var slot in slots)
-                slot.Frame.Dispose();
-        }
+        catch (Exception e) { if (!_stopping) ReportError(e); }
     }
 
     public override async ValueTask DisposeAsync()
@@ -376,31 +253,45 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
         _stopping = true;
         _stopCts.Cancel();
         _skia?.Stop();
-        _freeSurfaceSignal.Release();
         _wake.Set();
         try { if (_worker != null) await _worker; }
         finally
         {
             if (_visual != null) ElementComposition.SetElementChildVisual(View, null);
             _surface?.Dispose();
-            _skia?.Dispose();
             _wake.Dispose();
             _stopCts.Dispose();
-            _freeSurfaceSignal.Dispose();
+            _freeSlots.Dispose();
         }
     }
+}
 
-    private sealed class SurfaceSlot(SharedFrame frame, ICompositionGpuInterop interop)
+internal sealed class FrameSlot(SharedFrame frame)
+{
+    public SharedFrame Frame { get; set; } = frame;
+
+    // CompositionDrawingSurface imports. Skia owns its texture cache on the render thread.
+    public ICompositionImportedGpuImage? Imported { get; private set; }
+    public Task InFlight { get; set; } = Task.CompletedTask;
+
+    public async Task ImportAsync(ICompositionGpuInterop interop)
     {
-        public SharedFrame Frame => frame;
-        public ICompositionImportedGpuImage? Imported { get; private set; }
-        public Task InFlight { get; set; } = Task.CompletedTask;
-
-        public async Task EnsureImportedAsync()
+        var release = Imported?.DisposeAsync() ?? default;
+        Imported = null;
+        try
         {
-            if (Imported != null) return;
-            Imported = interop.ImportImage(frame.Handle, frame.Properties);
+            Imported = interop.ImportImage(Frame.Handle, Frame.Properties);
             await Imported.ImportCompleted;
+        }
+        finally { await release; }
+    }
+
+    public async Task ReleaseImportAsync()
+    {
+        try { await InFlight; }
+        finally
+        {
+            if (Imported != null) await Imported.DisposeAsync();
         }
     }
 }
