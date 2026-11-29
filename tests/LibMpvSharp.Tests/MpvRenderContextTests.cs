@@ -67,15 +67,15 @@ public sealed class MpvRenderContextTests
         using MpvClient client = player.CreateClient();
         using MpvSoftwareRenderContext render = player.CreateSoftwareRenderContext();
 
-        // Direct update callback fires immediately on registration
-        int directCalls = 0;
-        render.SetUpdateCallback(() => Interlocked.Increment(ref directCalls));
-        Assert.True(Volatile.Read(ref directCalls) >= 1);
+        using var signal = new AutoResetEvent(false);
+        render.SetUpdateSignal(signal);
+        Assert.True(signal.WaitOne(0));
 
         // Dispatcher-backed update callback posts asynchronously and coalesces
         var dispatcher = new RecordingDispatcher();
         int dispatchedCalls = 0;
-        render.SetUpdateCallback(dispatcher, () => Interlocked.Increment(ref dispatchedCalls));
+        var registration = render.SetUpdateCallback(dispatcher, () => Interlocked.Increment(ref dispatchedCalls));
+        await dispatcher.Posted.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, Volatile.Read(ref dispatchedCalls));
         Assert.Equal(1, dispatcher.PendingCount);
 
@@ -83,7 +83,8 @@ public sealed class MpvRenderContextTests
         Assert.Equal(1, Volatile.Read(ref dispatchedCalls));
 
         // Clear callback
-        render.SetUpdateCallback(null);
+        render.SetUpdateSignal(null);
+        await registration.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Next frame info and idle render / skip / report swap
         Assert.True(render.TryGetNextFrameInfo(out MpvRenderFrameInfo frameInfo));
@@ -156,7 +157,7 @@ public sealed class MpvRenderContextTests
         using var updateSignal = new AutoResetEvent(false);
         using MpvSoftwareRenderContext render = player.CreateSoftwareRenderContext();
 
-        render.SetUpdateCallback(() => updateSignal.Set());
+        render.SetUpdateSignal(updateSignal);
 
         long loadStartUs = client.GetTimeMicroseconds();
         await client.CommandAsync("loadfile", "av://lavfi:color=c=red:s=64x32:d=2").WaitAsync(TimeSpan.FromSeconds(5));
@@ -205,7 +206,149 @@ public sealed class MpvRenderContextTests
     }
 
     [Fact]
-    public async Task UpdateCallbackState_SerializesConcurrentNotificationsAndDeliversTrailingUpdate()
+    public async Task ReplacingQueuedUpdatesSuppressesTheOldCallback()
+    {
+        using var player = TestPlayer.Create("libmpv");
+        using var render = player.CreateSoftwareRenderContext();
+        var dispatcher = new RecordingDispatcher();
+        int calls = 0;
+        var registration = render.SetUpdateCallback(dispatcher, () => calls++);
+        await dispatcher.Posted.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var replacement = new AutoResetEvent(false);
+        render.SetUpdateSignal(replacement);
+        await registration.WaitAsync(TimeSpan.FromSeconds(5));
+        dispatcher.RunAll();
+        Assert.Equal(0, calls);
+        Assert.True(replacement.WaitOne(0));
+        render.SetUpdateSignal(null);
+    }
+
+    [Fact]
+    public async Task DispatchAndCallbackFailuresFaultTheirRegistrations()
+    {
+        using var player = TestPlayer.Create("libmpv");
+        using var render = player.CreateSoftwareRenderContext();
+        var rejection = render.SetUpdateCallback(new DelegateDispatcher(_ => false), () => { });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rejection.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var failure = new FormatException("render notification");
+        Task failedPost;
+        try
+        {
+            s_registering = true;
+            failedPost = render.SetUpdateCallback(new DelegateDispatcher(_ =>
+            {
+                Assert.False(s_registering);
+                throw failure;
+            }), () => { });
+        }
+        finally { s_registering = false; }
+        Assert.Same(failure, await Assert.ThrowsAsync<FormatException>(() => failedPost.WaitAsync(TimeSpan.FromSeconds(5))));
+
+        var callback = render.SetUpdateCallback(ThreadPoolMpvEventDispatcher.Shared, () =>
+        {
+            render.SetUpdateSignal(null);
+            throw failure;
+        });
+        Assert.Same(failure, await Assert.ThrowsAsync<FormatException>(() => callback.WaitAsync(TimeSpan.FromSeconds(5))));
+    }
+
+    [Fact]
+    public async Task ClearingDuringDispatchPreservesTheDispatchFailure()
+    {
+        using var player = TestPlayer.Create("libmpv");
+        using var render = player.CreateSoftwareRenderContext();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var failure = new FormatException("dispatch failed");
+        var registration = render.SetUpdateCallback(new DelegateDispatcher(_ =>
+        {
+            entered.SetResult();
+            release.Wait(TimeSpan.FromSeconds(5));
+            throw failure;
+        }), () => { });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            render.SetUpdateSignal(null);
+            Assert.False(registration.IsCompleted);
+        }
+        finally { release.Set(); }
+        Assert.Same(failure, await Assert.ThrowsAsync<FormatException>(() => registration.WaitAsync(TimeSpan.FromSeconds(5))));
+    }
+
+    [Fact]
+    public async Task AdvancedControlWorkerServicesUpdatesWhileVideoIsPaused()
+    {
+        using var player = TestPlayer.Create("libmpv");
+        using var client = player.CreateClient();
+        using var wake = new AutoResetEvent(false);
+        using var stop = new CancellationTokenSource();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var redFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Task.Factory.StartNew(() =>
+        {
+            using var render = player.CreateSoftwareRenderContext(new() { AdvancedControl = true });
+            render.SetUpdateSignal(wake);
+            ready.SetResult();
+            var pixels = new byte[16 * 16 * 4];
+            while (true)
+            {
+                wake.WaitOne();
+                if (stop.IsCancellationRequested) return;
+                if ((render.Update() & MpvRenderUpdateFlags.Frame) == 0) continue;
+                render.Render(16, 16, 16 * 4, MpvSoftwarePixelFormat.Bgr0, pixels,
+                    new() { DisableTargetTimeBlocking = true });
+                if (pixels[2] > 200 && pixels[1] < 30) redFrame.TrySetResult();
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        try
+        {
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            client.SetProperty("pause", true);
+            await client.CommandAsync("loadfile", "av://lavfi:color=c=red:s=16x16:d=2").WaitAsync(TimeSpan.FromSeconds(5));
+            await redFrame.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // With advanced control, vo-passes dispatches a render-thread request even for
+            // the software backend, which has no performance data. Update must service it.
+            Assert.False(await Task.Run(() => client.TryGetPropertyNode("vo-passes", out _)).WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            stop.Cancel();
+            wake.Set();
+            await worker.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task AdvancedControlOwnerCanReleaseAfterDispatcherRejectsTheInitialUpdate()
+    {
+        using var player = TestPlayer.Create("libmpv");
+        var owner = Task.Factory.StartNew(() =>
+        {
+            using var render = player.CreateSoftwareRenderContext(new() { AdvancedControl = true });
+            var registration = render.SetUpdateCallback(new DelegateDispatcher(_ => false), () => render.Update());
+            // Observe the rejected startup wake and unwind on the owning render thread.
+            registration.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains("dispatcher rejected", error.Message);
+        using var replacement = player.CreateSoftwareRenderContext();
+        replacement.Update();
+    }
+
+    [ThreadStatic] private static bool s_registering;
+
+    private sealed class DelegateDispatcher(Func<Action, bool> post) : IMpvEventDispatcher
+    {
+        public bool TryPost(Action callback) => post(callback);
+    }
+
+    [Fact]
+    public async Task DispatchedUpdates_SerializeConcurrentNotificationsAndDeliverTrailingUpdate()
     {
         int active = 0;
         int maxActive = 0;
@@ -214,7 +357,7 @@ public sealed class MpvRenderContextTests
         using var allowFirstFinish = new ManualResetEventSlim(false);
         var secondCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var state = new MpvRenderContext.UpdateCallbackState(
+        using var state = new MpvRenderContext.DispatchedUpdates(ThreadPoolMpvEventDispatcher.Shared,
             () =>
             {
                 int current = Interlocked.Increment(ref active);
@@ -242,16 +385,15 @@ public sealed class MpvRenderContextTests
                 {
                     Interlocked.Decrement(ref active);
                 }
-            },
-            ThreadPoolMpvEventDispatcher.Shared);
+            });
 
         // First notification starts run #1
-        state.OnNativeUpdate();
+        state.Notify();
         await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Burst of notifications while run #1 is still executing: must NOT overlap, must coalesce into run #2
         for (int i = 0; i < 16; i++)
-            state.OnNativeUpdate();
+            state.Notify();
 
         await Task.Delay(30);
         Assert.Equal(1, Volatile.Read(ref maxActive));
@@ -348,12 +490,15 @@ public sealed class MpvRenderContextTests
     private sealed class RecordingDispatcher : IMpvEventDispatcher
     {
         private readonly ConcurrentQueue<Action> _queue = new();
+        private readonly TaskCompletionSource _posted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int PendingCount => _queue.Count;
+        public Task Posted => _posted.Task;
 
         public bool TryPost(Action callback)
         {
             _queue.Enqueue(callback);
+            _posted.TrySetResult();
             return true;
         }
 

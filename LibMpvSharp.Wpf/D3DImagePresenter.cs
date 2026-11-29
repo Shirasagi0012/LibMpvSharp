@@ -66,7 +66,8 @@ internal sealed partial class D3DImagePresenter(MpvVideoView view, MpvPlayer pla
         _context = player.CreateD3d11RenderContext(new(_device.NativePointer));
         _visual.Source = _image;
         _image.IsFrontBufferAvailableChanged += FrontBufferChanged;
-        _context.SetUpdateCallback(new RenderDispatcher(view.Dispatcher), () => RequestFrame(checkDevice: false));
+        var updates = _context.SetUpdateCallback(new RenderDispatcher(view.Dispatcher), () => RequestFrame(checkDevice: false));
+        _ = view.ObserveUpdates(this, updates);
     }
 
     public void Redraw() => RequestFrame(checkDevice: true);

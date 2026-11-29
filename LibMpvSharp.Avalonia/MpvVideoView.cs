@@ -328,9 +328,6 @@ internal abstract class Presenter(MpvVideoView view, MpvClient client) : IAsyncD
 internal sealed class UiDispatcher : IMpvEventDispatcher
 {
     public static UiDispatcher Instance { get; } = new();
-    public bool TryPost(Action callback)
-    {
-        Dispatcher.UIThread.Post(callback, DispatcherPriority.Send);
-        return true;
-    }
+    public bool TryPost(Action callback) =>
+        Dispatcher.UIThread.InvokeAsync(callback, DispatcherPriority.Send).Status != DispatcherOperationStatus.Aborted;
 }

@@ -1,16 +1,13 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using LibMpv.Interop;
 
 namespace LibMpvSharp;
 
-public abstract unsafe class MpvRenderContext : IDisposable
+public abstract unsafe partial class MpvRenderContext : IDisposable
 {
     private readonly MpvPlayer _owner;
     private readonly Lock _nativeLock = new();
 
     private volatile mpv_render_context* _ctx;
-    private GCHandle _updateCallbackHandle;
 
     private protected MpvRenderContext(
         MpvPlayer owner,
@@ -24,27 +21,12 @@ public abstract unsafe class MpvRenderContext : IDisposable
 
     public bool IsDisposed => _ctx is null;
 
+    /// <summary>
+    /// Enables render-thread work requested by the playback core. Register updates immediately
+    /// and service each wake with <see cref="Update"/>, even without a new frame. The render
+    /// thread must never wait for synchronous playback core operations.
+    /// </summary>
     public bool AdvancedControl { get; }
-
-    /// <summary>
-    /// Registers or clears the libmpv render update callback.
-    /// The callback runs on an arbitrary foreign libmpv thread and must be non-blocking
-    /// and must never invoke any libmpv API. Pass <see langword="null"/> to unregister.
-    /// </summary>
-    public void SetUpdateCallback(Action? callback) =>
-        SetUpdateCallbackCore(callback, dispatcher: null);
-
-    /// <summary>
-    /// Registers an update callback whose notifications are coalesced and serialized
-    /// asynchronously onto <paramref name="dispatcher"/> (at most one callback runs at a time).
-    /// </summary>
-    public void SetUpdateCallback(IMpvEventDispatcher dispatcher, Action callback)
-    {
-        ArgumentNullException.ThrowIfNull(dispatcher);
-        ArgumentNullException.ThrowIfNull(callback);
-
-        SetUpdateCallbackCore(callback, dispatcher);
-    }
 
     public MpvRenderUpdateFlags Update()
     {
@@ -138,7 +120,7 @@ public abstract unsafe class MpvRenderContext : IDisposable
             if (_ctx is null)
                 return;
 
-            ReplaceUpdateCallback(null);
+            ReplaceUpdateSignal(null, null);
             NativeMethods.mpv_render_context_free(_ctx);
             DisposeBackendResources();
             _ctx = null;
@@ -223,160 +205,5 @@ public abstract unsafe class MpvRenderContext : IDisposable
         }
 
         return index;
-    }
-
-    private void SetUpdateCallbackCore(Action? callback, IMpvEventDispatcher? dispatcher)
-    {
-        lock (_nativeLock)
-        {
-            ObjectDisposedException.ThrowIf(_ctx is null, this);
-            ReplaceUpdateCallback(callback is null ? null : new UpdateCallbackState(callback, dispatcher));
-        }
-    }
-
-    private void ReplaceUpdateCallback(UpdateCallbackState? state)
-    {
-        GCHandle previous = _updateCallbackHandle;
-        GCHandle next = state is null ? default : GCHandle.Alloc(state);
-        if (previous.IsAllocated)
-            ((UpdateCallbackState)previous.Target!).Detach();
-
-        NativeMethods.mpv_render_context_set_update_callback(
-            _ctx, state is null ? null : &OnNativeUpdateCallback, (void*)GCHandle.ToIntPtr(next));
-        _updateCallbackHandle = next;
-        if (previous.IsAllocated)
-            previous.Free();
-    }
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static void OnNativeUpdateCallback(void* userdata)
-    {
-        try
-        {
-            if (userdata is null)
-                return;
-
-            var handle = GCHandle.FromIntPtr((nint)userdata);
-            if (handle.Target is UpdateCallbackState state)
-                state.OnNativeUpdate();
-        }
-        catch
-        {
-        }
-    }
-
-    internal sealed class UpdateCallbackState
-    {
-        private const int StateIdle = 0;
-        private const int StateScheduled = 1;
-        private const int StateRunning = 2;
-        private const int StateRunningWithPending = 3;
-        private const int StateDetached = 4;
-
-        private readonly Action _callback;
-        private readonly IMpvEventDispatcher? _dispatcher;
-        private readonly Action? _dispatchAction;
-        private int _state = StateIdle;
-
-        public UpdateCallbackState(Action callback, IMpvEventDispatcher? dispatcher)
-        {
-            _callback = callback;
-            _dispatcher = dispatcher;
-            if (dispatcher is not null)
-                _dispatchAction = ExecuteDispatched;
-        }
-
-        public void OnNativeUpdate()
-        {
-            if (_dispatcher is null)
-            {
-                if (Volatile.Read(ref _state) != StateDetached)
-                    _callback();
-                return;
-            }
-
-            while (true)
-            {
-                int state = Volatile.Read(ref _state);
-                switch (state)
-                {
-                    case StateIdle:
-                        if (Interlocked.CompareExchange(ref _state, StateScheduled, StateIdle) == StateIdle)
-                        {
-                            PostExecution();
-                            return;
-                        }
-                        break;
-
-                    case StateRunning:
-                        if (Interlocked.CompareExchange(ref _state, StateRunningWithPending, StateRunning) == StateRunning)
-                            return;
-                        break;
-
-                    case StateScheduled:
-                    case StateRunningWithPending:
-                    case StateDetached:
-                        return;
-                }
-            }
-        }
-
-        public void Detach() => Interlocked.Exchange(ref _state, StateDetached);
-
-        private void PostExecution()
-        {
-            bool posted = false;
-            try
-            {
-                posted = _dispatcher!.TryPost(_dispatchAction!);
-            }
-            catch
-            {
-            }
-
-            if (!posted)
-                Interlocked.CompareExchange(ref _state, StateIdle, StateScheduled);
-        }
-
-        private void ExecuteDispatched()
-        {
-            if (Interlocked.CompareExchange(ref _state, StateRunning, StateScheduled) != StateScheduled)
-                return;
-
-            try
-            {
-                _callback();
-            }
-            finally
-            {
-                FinishExecution();
-            }
-        }
-
-        private void FinishExecution()
-        {
-            while (true)
-            {
-                int state = Volatile.Read(ref _state);
-                switch (state)
-                {
-                    case StateRunning:
-                        if (Interlocked.CompareExchange(ref _state, StateIdle, StateRunning) == StateRunning)
-                            return;
-                        break;
-
-                    case StateRunningWithPending:
-                        if (Interlocked.CompareExchange(ref _state, StateScheduled, StateRunningWithPending) == StateRunningWithPending)
-                        {
-                            PostExecution();
-                            return;
-                        }
-                        break;
-
-                    default:
-                        return;
-                }
-            }
-        }
     }
 }

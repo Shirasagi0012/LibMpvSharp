@@ -18,6 +18,12 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
 
     public override void Redraw() => _control?.RequestNextFrameRendering();
 
+    private async Task ObserveUpdates(Task registration)
+    {
+        try { await registration.ConfigureAwait(false); }
+        catch (Exception error) { ReportError(error); }
+    }
+
     public override ValueTask DisposeAsync()
     {
         View.SetChild(null);
@@ -45,7 +51,7 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
             {
                 _display = DisplayConnection.Open(presenter.View.IsX11, presenter.View.NativeDisplayProvider);
                 _context = presenter.Client.Player.CreateOpenGlRenderContext(_display.Options(gl.GetProcAddress));
-                _context.SetUpdateCallback(UiDispatcher.Instance, RequestNextFrameRendering);
+                _ = presenter.ObserveUpdates(_context.SetUpdateCallback(UiDispatcher.Instance, RequestNextFrameRendering));
                 presenter._initialized.TrySetResult();
             }
             catch (Exception e)

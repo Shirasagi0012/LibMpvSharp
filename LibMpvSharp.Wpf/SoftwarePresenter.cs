@@ -16,7 +16,7 @@ internal sealed class SoftwarePresenter(MpvVideoView view, MpvPlayer player) : I
     public void Attach()
     {
         _context = player.CreateSoftwareRenderContext();
-        _context.SetUpdateCallback(new RenderDispatcher(view.Dispatcher), Redraw);
+        _ = view.ObserveUpdates(this, _context.SetUpdateCallback(new RenderDispatcher(view.Dispatcher), Redraw));
     }
 
     public void Redraw()
