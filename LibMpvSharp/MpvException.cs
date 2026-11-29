@@ -6,22 +6,14 @@ public sealed class MpvException : Exception
 {
     public MpvError ErrorCode { get; }
 
-    public string NativeErrorMessage { get; }
+    /// <summary>The description from libmpv for a native failure, or null for a managed error.</summary>
+    public string? NativeErrorMessage { get; private init; }
 
     public MpvException(MpvError errorCode, string? message = null, Exception? innerException = null)
-        : this(errorCode, GetNativeErrorString((int)errorCode), message, innerException)
-    {
-    }
-
-    private MpvException(MpvError errorCode, string nativeMessage, string? message, Exception? innerException)
-        : base(
-            string.IsNullOrWhiteSpace(message)
-                ? $"libmpv error {errorCode} ({(int)errorCode}): {nativeMessage}"
-                : message,
+        : base(string.IsNullOrWhiteSpace(message) ? $"libmpv error {errorCode} ({(int)errorCode})" : message,
             innerException)
     {
         ErrorCode = errorCode;
-        NativeErrorMessage = nativeMessage;
     }
 
     internal static void ThrowIfFailed(int errorCode, string? context = null)
@@ -30,27 +22,14 @@ public sealed class MpvException : Exception
             throw FromErrorCode(errorCode, context);
     }
 
-    internal static MpvException FromErrorCode(int errorCode, string? context = null)
+    internal static unsafe MpvException FromErrorCode(int errorCode, string? context = null)
     {
         var code = (MpvError)errorCode;
-        string nativeMessage = GetNativeErrorString(errorCode);
+        string nativeMessage = MpvMarshaling.DecodeUtf8(NativeMethods.mpv_error_string(errorCode));
         string message = string.IsNullOrEmpty(context)
             ? $"libmpv error {code} ({errorCode}): {nativeMessage}"
             : $"{context} failed with libmpv error {code} ({errorCode}): {nativeMessage}";
 
-        return new MpvException(code, nativeMessage, message, innerException: null);
-    }
-
-    private static unsafe string GetNativeErrorString(int errorCode)
-    {
-        try
-        {
-            sbyte* ptr = NativeMethods.mpv_error_string(errorCode);
-            return MpvMarshaling.DecodeUtf8(ptr);
-        }
-        catch
-        {
-            return "unknown error";
-        }
+        return new MpvException(code, message) { NativeErrorMessage = nativeMessage };
     }
 }

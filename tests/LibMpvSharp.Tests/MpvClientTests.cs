@@ -108,7 +108,10 @@ public sealed class MpvClientTests
 
         MpvException notFound = Assert.Throws<MpvException>(() => client.GetPropertyDouble("definitely-not-a-property"));
         Assert.Equal(MpvError.PropertyNotFound, notFound.ErrorCode);
+        Assert.NotNull(notFound.NativeErrorMessage);
         Assert.NotEmpty(notFound.NativeErrorMessage);
+        Assert.Contains(notFound.NativeErrorMessage, notFound.Message);
+        Assert.Contains("definitely-not-a-property", notFound.Message);
 
         // Sync commands: Command, CommandString, CommandWithResult, CommandNode
         client.Command("set", "volume", "72");
