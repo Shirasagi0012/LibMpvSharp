@@ -28,6 +28,8 @@ using var renderer = player.CreateSoftwareRenderContext();
 await playback.CommandAsync("loadfile", path);
 ```
 
+Closing a client faults its pending requests with `ObjectDisposedException`. A native shutdown or a failed event pump faults them with `InvalidOperationException`. Later calls on that client preserve the original cause. On native shutdown, the client detaches after delivering the shutdown event. If its dispatcher rejects work or throws, the client starts closing before raising `UnhandledEventException`. Other clients can continue using the player after that dispatcher failure.
+
 Register custom stream protocols on the player. They remain available to later clients even after the registering code closes its playback client. Closing the player detaches all its clients and waits for the native core to exit.
 
 The rendering host must dispose the active render context before closing the player. Closing a player with a live renderer throws and can be retried after release. For OpenGL, keep the original GL context current during disposal. If it has already been lost, the host cannot safely free that renderer and the native core stays allocated.

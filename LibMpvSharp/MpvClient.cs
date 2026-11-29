@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using LibMpv.Interop;
 
 namespace LibMpvSharp;
@@ -14,9 +15,8 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
     private readonly ConcurrentDictionary<ulong, IMpvHookHandler> _hookHandlers = new();
 
     private Task? _closeTask;
-    private bool _requestsClosed;
-    private Exception? _pumpFault;
-    private long _nextUserData;
+    private ExceptionDispatchInfo? _termination;
+    private ulong _nextUserData;
 
     public static Version BindingApiVersion { get; } = new(
         (int)(NativeMethods.MPV_CLIENT_API_VERSION >> 16),
@@ -91,7 +91,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
 
     public int DrainEvents(int maxEvents = int.MaxValue)
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        ThrowIfTerminated();
         if (_pump is not ManualMpvEventPump manual)
             throw new InvalidOperationException("DrainEvents can only be called when EventPumpMode is Manual.");
         return manual.Drain(maxEvents);
@@ -188,36 +188,26 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
     {
         lock (_requestLock)
         {
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            ThrowIfTerminated();
             return _handle.Acquire();
         }
     }
 
-    private void ThrowIfCannotStartAsyncRequest()
+    private void ThrowIfTerminated()
     {
-        ObjectDisposedException.ThrowIf(IsDisposed, this);
-        Exception? pumpFault = Volatile.Read(ref _pumpFault);
-        if (pumpFault is not null)
-            throw new InvalidOperationException("The event pump has faulted and cannot complete asynchronous requests.", pumpFault);
+        Volatile.Read(ref _termination)?.Throw();
+        ObjectDisposedException.ThrowIf(Player.IsDisposed, this);
     }
 
-    private ulong NextUserData() => unchecked((ulong)Interlocked.Increment(ref _nextUserData));
-
-    private void RegisterPendingRequestOrThrow(ulong id, IPendingMpvRequest request)
+    private ulong Register<T>(ConcurrentDictionary<ulong, T> entries, T value)
     {
         lock (_requestLock)
         {
-            if (_requestsClosed)
-            {
-                Exception? pumpFault = Volatile.Read(ref _pumpFault);
-                if (pumpFault is not null)
-                    throw new InvalidOperationException("The event pump has faulted and cannot complete asynchronous requests.", pumpFault);
-
-                throw new ObjectDisposedException(nameof(MpvClient));
-            }
-
-            if (!_pendingRequests.TryAdd(id, request))
-                throw new InvalidOperationException("Failed to register pending asynchronous request.");
+            ThrowIfTerminated();
+            ulong id = unchecked(++_nextUserData);
+            if (!entries.TryAdd(id, value))
+                throw new InvalidOperationException("The mpv client registration ID is already in use.");
+            return id;
         }
     }
 
@@ -230,8 +220,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         string operation,
         string? propertyName = null)
     {
-        ulong id = NextUserData();
-        RegisterPendingRequestOrThrow(id, request);
+        ulong id = Register(_pendingRequests, request);
         try
         {
             int rc = submit(id);
@@ -250,23 +239,6 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         }
 
         return request.Task;
-    }
-
-    private void OnEventPumpFaulted(Exception fault)
-    {
-        Interlocked.CompareExchange(ref _pumpFault, fault, null);
-        FailAllPendingRequests(new InvalidOperationException("The event pump has faulted and cannot complete asynchronous requests.", fault));
-    }
-
-    private bool TryRegisterPropertyObserver(ulong id, IMpvPropertyObserver observer)
-    {
-        lock (_requestLock)
-        {
-            if (_requestsClosed)
-                return false;
-
-            return _propertyObservers.TryAdd(id, observer);
-        }
     }
 
     internal void CancelPendingRequest(ulong id, CancellationToken cancellationToken, bool abortable)
@@ -288,14 +260,19 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         }
     }
 
-    private void FailAllPendingRequests(Exception reason)
+    private Exception RecordTermination(Exception reason)
     {
-        lock (_requestLock)
-            _requestsClosed = true;
+        if (Player.IsDisposed && reason is not ObjectDisposedException)
+            reason = new ObjectDisposedException(nameof(MpvClient));
+        return Interlocked.CompareExchange(ref _termination, ExceptionDispatchInfo.Capture(reason), null)?.SourceException ?? reason;
+    }
 
-        foreach (ulong id in _pendingRequests.Keys)
+    private void TerminateRequests(Exception reason)
+    {
+        reason = RecordTermination(reason);
+        foreach (var entry in _pendingRequests)
         {
-            if (_pendingRequests.TryRemove(id, out IPendingMpvRequest? request))
+            if (_pendingRequests.TryRemove(entry.Key, out IPendingMpvRequest? request))
                 request.Fail(reason);
         }
     }
@@ -322,7 +299,8 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
                 break;
 
             case mpv_event_id.MPV_EVENT_SHUTDOWN:
-                FailAllPendingRequests(new InvalidOperationException("The mpv instance has shut down."));
+                lock (_requestLock)
+                    TerminateRequests(new InvalidOperationException("The mpv instance has shut down."));
                 RaiseEvent(Shutdown);
                 break;
 
@@ -380,6 +358,9 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
                 rawEvent->reply_userdata);
             InvokeSafely(() => rawHandler(this, args));
         }
+
+        if (rawEvent->event_id == mpv_event_id.MPV_EVENT_SHUTDOWN)
+            _ = DisposeAsync();
     }
 
     private void RaiseStartFile(mpv_event* rawEvent)
@@ -506,10 +487,16 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
                 client.ReportUnhandledException(exception);
         }
 
+        public void RecordPumpFault(Exception exception)
+        {
+            if (_owner.TryGetTarget(out MpvClient? client))
+                client.RecordTermination(new InvalidOperationException("The event pump has faulted.", exception));
+        }
+
         public void OnPumpFaulted(Exception exception)
         {
             if (_owner.TryGetTarget(out MpvClient? client))
-                client.OnEventPumpFaulted(exception);
+                _ = client.DisposeAsync();
         }
     }
 }
