@@ -8,10 +8,11 @@ namespace LibMpvSharp;
 public interface IMpvCustomStream : IDisposable
 {
     /// <summary>
-    /// Reads up to <paramref name="buffer"/> bytes into the provided span.
-    /// Return a positive count of bytes read, <c>0</c> on EOF, or a negative value on error.
+    /// Reads bytes into <paramref name="buffer"/>.
     /// </summary>
-    long Read(Span<byte> buffer);
+    /// <returns>The number of bytes written, up to the length of the buffer,
+    /// <c>0</c> at end of stream, or <c>-1</c> on error.</returns>
+    int Read(Span<byte> buffer);
 
     bool CanSeek { get; }
 
@@ -77,7 +78,7 @@ internal sealed class ManagedStreamAdapter : IMpvCustomStream
         }
     }
 
-    public long Read(Span<byte> buffer)
+    public int Read(Span<byte> buffer)
     {
         if (Volatile.Read(ref _canceled) != 0 || Volatile.Read(ref _disposed) != 0)
             return -1;
@@ -156,12 +157,16 @@ internal static unsafe class MpvStreamCallbackBridge
         public IMpvCustomStream? Open(string uri) => openFactory(uri);
     }
 
-    private sealed class StreamInstance(IMpvCustomStream stream)
+    internal sealed class StreamInstance(IMpvCustomStream stream)
     {
         private readonly Lock _stateLock = new();
         private bool _closed;
 
-        public long Read(Span<byte> buffer) => stream.Read(buffer);
+        public int Read(Span<byte> buffer)
+        {
+            int count = stream.Read(buffer);
+            return count >= 0 && count <= buffer.Length ? count : -1;
+        }
 
         public long Seek(long offset) => stream.Seek(offset);
 
@@ -259,6 +264,9 @@ internal static unsafe class MpvStreamCallbackBridge
 
             if (nbytes == 0)
                 return 0;
+
+            if (buffer is null)
+                return -1;
 
             int count = (int)Math.Min(nbytes, int.MaxValue);
             return instance.Read(new Span<byte>(buffer, count));

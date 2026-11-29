@@ -70,59 +70,35 @@ public sealed unsafe partial class MpvClient
     public Task CommandAsync(params ReadOnlySpan<string> args) =>
         CommandAsync(args, CancellationToken.None);
 
-    public Task CommandAsync(ReadOnlySpan<string> args, CancellationToken cancellationToken)
-    {
-        ThrowIfCannotStartAsyncRequest();
-
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled(cancellationToken);
-
-        using SafeMpvHandle.Lease lease = AcquireActiveHandle();
-        using var argsScope = MpvMarshaling.NativeUtf8StringArrayScope.Create(args);
-        var request = new PendingVoidMpvRequest();
-        ulong id = NextUserData();
-
-        RegisterPendingRequestOrThrow(id, request);
-
-        int rc = NativeMethods.mpv_command_async(lease.Pointer, id, argsScope.Pointer);
-
-        if (rc < 0)
-        {
-            _pendingRequests.TryRemove(id, out _);
-            return Task.FromException(MpvException.FromErrorCode(rc, nameof(CommandAsync)));
-        }
-
-        request.AttachCancellation(this, id, cancellationToken, abortable: true);
-        return request.VoidTask;
-    }
+    public Task CommandAsync(ReadOnlySpan<string> args, CancellationToken cancellationToken) =>
+        CommandAsyncCore(args, new PendingVoidMpvRequest(), cancellationToken, nameof(CommandAsync));
 
     public Task<MpvNode> CommandWithResultAsync(params ReadOnlySpan<string> args) =>
         CommandWithResultAsync(args, CancellationToken.None);
 
-    public Task<MpvNode> CommandWithResultAsync(ReadOnlySpan<string> args, CancellationToken cancellationToken)
+    public Task<MpvNode> CommandWithResultAsync(ReadOnlySpan<string> args, CancellationToken cancellationToken) =>
+        CommandAsyncCore(args, new PendingCommandResultMpvRequest(), cancellationToken, nameof(CommandWithResultAsync));
+
+    private Task<TResult> CommandAsyncCore<TResult>(
+        ReadOnlySpan<string> args,
+        PendingMpvRequestBase<TResult> request,
+        CancellationToken cancellationToken,
+        string operation)
     {
         ThrowIfCannotStartAsyncRequest();
 
         if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<MpvNode>(cancellationToken);
+        {
+            request.Cancel(cancellationToken);
+            return request.Task;
+        }
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         using var argsScope = MpvMarshaling.NativeUtf8StringArrayScope.Create(args);
-        var request = new PendingCommandResultMpvRequest();
-        ulong id = NextUserData();
-
-        RegisterPendingRequestOrThrow(id, request);
-
-        int rc = NativeMethods.mpv_command_async(lease.Pointer, id, argsScope.Pointer);
-
-        if (rc < 0)
-        {
-            _pendingRequests.TryRemove(id, out _);
-            return Task.FromException<MpvNode>(MpvException.FromErrorCode(rc, nameof(CommandWithResultAsync)));
-        }
-
-        request.AttachCancellation(this, id, cancellationToken, abortable: true);
-        return request.Task;
+        mpv_handle* handle = lease.Pointer;
+        sbyte** arguments = argsScope.Pointer;
+        return SubmitAsyncRequest(request, id => NativeMethods.mpv_command_async(handle, id, arguments),
+            cancellationToken, abortable: true, operation);
     }
 
     public Task<MpvNode> CommandNodeAsync(MpvNode args, CancellationToken cancellationToken = default)
@@ -135,20 +111,10 @@ public sealed unsafe partial class MpvClient
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         using var argsScope = MpvMarshaling.NativeMpvNodeScope.Create(args);
-        var request = new PendingCommandResultMpvRequest();
-        ulong id = NextUserData();
-
-        RegisterPendingRequestOrThrow(id, request);
-
-        int rc = NativeMethods.mpv_command_node_async(lease.Pointer, id, &argsScope.RootNode);
-
-        if (rc < 0)
-        {
-            _pendingRequests.TryRemove(id, out _);
-            return Task.FromException<MpvNode>(MpvException.FromErrorCode(rc, nameof(CommandNodeAsync)));
-        }
-
-        request.AttachCancellation(this, id, cancellationToken, abortable: true);
-        return request.Task;
+        mpv_handle* handle = lease.Pointer;
+        mpv_node* arguments = &argsScope.RootNode;
+        return SubmitAsyncRequest(new PendingCommandResultMpvRequest(),
+            id => NativeMethods.mpv_command_node_async(handle, id, arguments),
+            cancellationToken, abortable: true, nameof(CommandNodeAsync));
     }
 }

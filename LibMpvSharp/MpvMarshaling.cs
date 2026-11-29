@@ -9,6 +9,12 @@ internal static unsafe class MpvMarshaling
 {
     private const int MaxNodeDepth = 128;
 
+    private static void ValidateCString(string value)
+    {
+        if (value.Contains('\0'))
+            throw new ArgumentException("Strings passed to libmpv cannot contain an embedded NUL character.", nameof(value));
+    }
+
     public static string DecodeUtf8(sbyte* ptr)
     {
         if (ptr is null)
@@ -93,7 +99,8 @@ internal static unsafe class MpvMarshaling
 
         public Utf8CString(string value, Span<byte> initialBuffer)
         {
-            int maxByteCount = Encoding.UTF8.GetMaxByteCount(value.Length) + 1;
+            ValidateCString(value);
+            int maxByteCount = checked(Encoding.UTF8.GetMaxByteCount(value.Length) + 1);
             Span<byte> target;
             if (maxByteCount <= initialBuffer.Length)
             {
@@ -124,8 +131,9 @@ internal static unsafe class MpvMarshaling
 
     public static sbyte* AllocUtf8String(string value, List<nint> allocations)
     {
+        ValidateCString(value);
         int byteCount = Encoding.UTF8.GetByteCount(value);
-        byte* buffer = (byte*)NativeMemory.Alloc((nuint)(byteCount + 1));
+        byte* buffer = (byte*)NativeMemory.Alloc((nuint)byteCount + 1);
         allocations.Add((nint)buffer);
 
         if (byteCount > 0)

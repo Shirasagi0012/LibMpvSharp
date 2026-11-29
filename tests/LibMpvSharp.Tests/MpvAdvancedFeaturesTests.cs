@@ -144,6 +144,22 @@ public sealed class MpvAdvancedFeaturesTests
         Assert.Equal(["async:on_load", "sync:on_load"], executionOrder.ToArray());
     }
 
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(4, 4)]
+    [InlineData(0, 0)]
+    [InlineData(-1, -1)]
+    [InlineData(-2, -1)]
+    [InlineData(5, -1)]
+    public void CustomStreamRead_OnlyForwardsCountsWithinTheDestination(int reported, int expected)
+    {
+        using var stream = new ManagedStreamAdapter(new ReportedCountStream(reported), cts: null, leaveOpen: false);
+        var instance = new MpvStreamCallbackBridge.StreamInstance(stream);
+        Span<byte> destination = stackalloc byte[4];
+
+        Assert.Equal(expected, instance.Read(destination));
+    }
+
     [Fact]
     public async Task StreamProtocol_PlaysInMemoryWavThroughManagedStreamAndCustomStream()
     {
@@ -155,6 +171,7 @@ public sealed class MpvAdvancedFeaturesTests
             {
                 c.SetOption("vo", "null");
                 c.SetOption("ao", "null");
+                c.SetOption("pause", true);
             });
 
         // 1. Register MemoryStream-backed protocol
@@ -174,25 +191,27 @@ public sealed class MpvAdvancedFeaturesTests
 
         // Missing stream returns LoadingFailed -> EndFile with Error
         var errorEndFile = new TaskCompletionSource<MpvEndFileEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var validLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         client.EndFile += (_, e) =>
         {
             if (e.Reason == MpvEndFileReason.Error)
                 errorEndFile.TrySetResult(e);
         };
-        client.FileLoaded += (_, _) => validLoaded.TrySetResult();
 
         await client.CommandAsync("loadfile", "memwav://missing.wav").WaitAsync(TimeSpan.FromSeconds(5));
         MpvEndFileEventArgs errArgs = await errorEndFile.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(MpvEndFileReason.Error, errArgs.Reason);
 
         // Valid in-memory WAV opens and decodes with exact sample rate
+        var sampleRate = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var observation = client.ObservePropertyInt64("audio-params/samplerate", change =>
+        {
+            if (change.TryGetValue(out long rate))
+                sampleRate.TrySetResult(rate);
+        });
         await client.CommandAsync("loadfile", "memwav://valid.wav").WaitAsync(TimeSpan.FromSeconds(5));
-        await validLoaded.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
+        Assert.Equal(8000L, await sampleRate.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal("memwav://valid.wav", openedUri);
-        Assert.Equal(8000L, await client.GetPropertyInt64Async("audio-params/samplerate").WaitAsync(TimeSpan.FromSeconds(5)));
 
         // 2. Register low-level IMpvCustomStream protocol and verify Read/Seek/Dispose callbacks
         var customStreamClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -364,11 +383,16 @@ public sealed class MpvAdvancedFeaturesTests
         }
     }
 
+    private sealed class ReportedCountStream(int reported) : MemoryStream
+    {
+        public override int Read(Span<byte> buffer) => reported;
+    }
+
     private sealed class ThrowingProbeCustomStream(bool throwOnCanSeek, Action onDispose) : IMpvCustomStream
     {
         public bool CanSeek => throwOnCanSeek ? throw new InvalidOperationException("CanSeek failed") : true;
         public long? Size => throw new InvalidOperationException("Size failed");
-        public long Read(Span<byte> buffer) => 0;
+        public int Read(Span<byte> buffer) => 0;
         public long Seek(long offset) => 0;
         public void Cancel() { }
         public void Dispose() => onDispose();
@@ -469,7 +493,7 @@ public sealed class MpvAdvancedFeaturesTests
 
         public long? Size => _inner.Length;
 
-        public long Read(Span<byte> buffer)
+        public int Read(Span<byte> buffer)
         {
             Interlocked.Increment(ref _readCalls);
             return _inner.Read(buffer);

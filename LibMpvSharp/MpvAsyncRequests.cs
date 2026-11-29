@@ -27,27 +27,27 @@ internal abstract class PendingMpvRequestBase<TResult> : IPendingMpvRequest
         CancellationTokenRegistration registration = cancellationToken.Register(
             static state =>
             {
-                var (owner, id, request, token, canAbort) =
-                    ((MpvClient, ulong, IPendingMpvRequest, CancellationToken, bool))state!;
-                owner.CancelPendingRequest(id, request, token, canAbort);
+                var (owner, id, token, canAbort) =
+                    ((MpvClient, ulong, CancellationToken, bool))state!;
+                owner.CancelPendingRequest(id, token, canAbort);
             },
-            (client, requestId, (IPendingMpvRequest)this, cancellationToken, abortable));
+            (client, requestId, cancellationToken, abortable));
 
         lock (_registrationLock)
         {
-            if (_completed)
+            if (!_completed)
             {
-                registration.Dispose();
+                _cancellationRegistration = registration;
                 return;
             }
-
-            _cancellationRegistration = registration;
         }
+
+        registration.Unregister();
     }
 
     public unsafe void CompleteFromNativeEvent(mpv_event* rawEvent)
     {
-        DisposeCancellationRegistration();
+        UnregisterCancellation();
 
         if (rawEvent->error < 0)
         {
@@ -68,19 +68,19 @@ internal abstract class PendingMpvRequestBase<TResult> : IPendingMpvRequest
 
     public void Cancel(CancellationToken cancellationToken)
     {
-        DisposeCancellationRegistration();
+        UnregisterCancellation();
         _tcs.TrySetCanceled(cancellationToken);
     }
 
     public void Fail(Exception exception)
     {
-        DisposeCancellationRegistration();
+        UnregisterCancellation();
         _tcs.TrySetException(exception);
     }
 
     protected abstract unsafe TResult ParseResult(mpv_event* rawEvent);
 
-    private void DisposeCancellationRegistration()
+    private void UnregisterCancellation()
     {
         CancellationTokenRegistration registration;
         lock (_registrationLock)
@@ -90,14 +90,12 @@ internal abstract class PendingMpvRequestBase<TResult> : IPendingMpvRequest
             _cancellationRegistration = default;
         }
 
-        registration.Dispose();
+        registration.Unregister();
     }
 }
 
 internal sealed class PendingVoidMpvRequest : PendingMpvRequestBase<bool>
 {
-    public Task VoidTask => Task;
-
     protected override unsafe bool ParseResult(mpv_event* rawEvent) => true;
 }
 

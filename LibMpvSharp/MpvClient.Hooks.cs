@@ -37,20 +37,25 @@ public sealed unsafe partial class MpvClient
         ArgumentException.ThrowIfNullOrEmpty(name);
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
+        using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[128]);
         ulong id = NextUserData();
 
         if (!TryRegisterHookHandler(id, handler))
             throw new ObjectDisposedException(nameof(MpvClient));
 
-        using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[128]);
-        int rc;
-        fixed (byte* namePtr = nameBuf.Span)
-            rc = NativeMethods.mpv_hook_add(lease.Pointer, id, (sbyte*)namePtr, priority);
-
-        if (rc < 0)
+        try
+        {
+            fixed (byte* namePtr = nameBuf.Span)
+            {
+                int rc = NativeMethods.mpv_hook_add(lease.Pointer, id, (sbyte*)namePtr, priority);
+                if (rc < 0)
+                    throw MpvException.FromErrorCode(rc, $"AddHook('{name}')");
+            }
+        }
+        catch
         {
             _hookHandlers.TryRemove(id, out _);
-            throw MpvException.FromErrorCode(rc, $"AddHook('{name}')");
+            throw;
         }
     }
 
