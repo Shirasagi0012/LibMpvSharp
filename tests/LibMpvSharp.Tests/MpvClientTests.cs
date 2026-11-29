@@ -62,6 +62,21 @@ public sealed class MpvClientTests
     }
 
     [Fact]
+    public void EmbeddedNul_IsRejectedBeforeLibmpvCanUseATruncatedString()
+    {
+        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        client.SetProperty("force-media-title", "original");
+
+        Assert.Throws<ArgumentException>(() => client.SetProperty("force-media-title\0suffix", "changed"));
+        Assert.Throws<ArgumentException>(() => client.SetProperty("force-media-title", "changed\0suffix"));
+        Assert.Throws<ArgumentException>(() => client.Command("set", "force-media-title", "changed\0suffix"));
+        Assert.Equal("original", client.GetPropertyString("force-media-title"));
+
+        Assert.Throws<ArgumentException>(() => client.RegisterStreamProtocol("teststream\0suffix", _ => null));
+        client.RegisterStreamProtocol("teststream", _ => null);
+    }
+
+    [Fact]
     public void CreateAndInitialize_SupportsSyncPropertiesTryGetAndCommands()
     {
         using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
@@ -165,6 +180,63 @@ public sealed class MpvClientTests
         MpvException ex = await Assert.ThrowsAsync<MpvException>(
             () => client.GetPropertyDoubleAsync("no-such-property").WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(MpvError.PropertyNotFound, ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ManualPump_InvalidNativeCommandFailsImmediatelyWithoutAReply()
+    {
+        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+
+        Task result = client.CommandAsync("libmpvsharp-unknown-command");
+        Assert.True(result.IsFaulted);
+        MpvException error = await Assert.ThrowsAsync<MpvException>(() => result);
+        Assert.Equal(MpvError.InvalidParameter, error.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedSubmissionReturnsRegisteredTaskAndPreservesTheWinningFailure(bool disposeDuringSubmission)
+    {
+        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        var request = new PendingVoidMpvRequest();
+        var submissionError = new InvalidOperationException("submission failed");
+
+        Task result = client.SubmitAsyncRequest(request, _ =>
+        {
+            if (disposeDuringSubmission)
+            {
+                client.Dispose();
+                return (int)MpvError.InvalidParameter;
+            }
+
+            throw submissionError;
+        }, CancellationToken.None, abortable: false, "test");
+
+        Assert.Same(request.Task, result);
+        if (disposeDuringSubmission)
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => result);
+        else
+            Assert.Same(submissionError, await Assert.ThrowsAsync<InvalidOperationException>(() => result));
+    }
+
+    [Fact]
+    public async Task CancellationDuringAcceptedSubmissionCompletesTheRegisteredTask()
+    {
+        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        using var source = new CancellationTokenSource();
+        var request = new PendingVoidMpvRequest();
+
+        Task result = client.SubmitAsyncRequest(request, _ =>
+        {
+            source.Cancel();
+            return 0;
+        }, source.Token, abortable: false, "test");
+
+        client.Dispose();
+        Assert.Same(request.Task, result);
+        OperationCanceledException cancellation = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => result);
+        Assert.Equal(source.Token, cancellation.CancellationToken);
     }
 
     [Fact]

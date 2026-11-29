@@ -370,26 +370,20 @@ public sealed unsafe partial class MpvClient
         ThrowIfCannotStartAsyncRequest();
 
         if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<TResult>(cancellationToken);
-
-        using SafeMpvHandle.Lease lease = AcquireActiveHandle();
-        ulong id = NextUserData();
-        RegisterPendingRequestOrThrow(id, request);
-
-        using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
-
-        int rc;
-        fixed (byte* namePtr = nameBuf.Span)
-            rc = NativeMethods.mpv_get_property_async(lease.Pointer, id, (sbyte*)namePtr, format);
-
-        if (rc < 0)
         {
-            _pendingRequests.TryRemove(id, out _);
-            return Task.FromException<TResult>(MpvException.FromErrorCode(rc, $"GetPropertyAsync('{name}')"));
+            request.Cancel(cancellationToken);
+            return request.Task;
         }
 
-        request.AttachCancellation(this, id, cancellationToken, abortable: false);
-        return request.Task;
+        using SafeMpvHandle.Lease lease = AcquireActiveHandle();
+        using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
+        mpv_handle* handle = lease.Pointer;
+        fixed (byte* namePtr = nameBuf.Span)
+        {
+            sbyte* propertyName = (sbyte*)namePtr;
+            return SubmitAsyncRequest(request, id => NativeMethods.mpv_get_property_async(handle, id, propertyName, format),
+                cancellationToken, abortable: false, "GetPropertyAsync", name);
+        }
     }
 
     private Task SetPropertyAsyncCore(
@@ -405,24 +399,15 @@ public sealed unsafe partial class MpvClient
             return Task.FromCanceled(cancellationToken);
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
-        var request = new PendingVoidMpvRequest();
-        ulong id = NextUserData();
-        RegisterPendingRequestOrThrow(id, request);
-
         using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
-
-        int rc;
+        mpv_handle* handle = lease.Pointer;
         fixed (byte* namePtr = nameBuf.Span)
-            rc = NativeMethods.mpv_set_property_async(lease.Pointer, id, (sbyte*)namePtr, format, data);
-
-        if (rc < 0)
         {
-            _pendingRequests.TryRemove(id, out _);
-            return Task.FromException(MpvException.FromErrorCode(rc, $"SetPropertyAsync('{name}')"));
+            sbyte* propertyName = (sbyte*)namePtr;
+            return SubmitAsyncRequest(new PendingVoidMpvRequest(),
+                id => NativeMethods.mpv_set_property_async(handle, id, propertyName, format, data),
+                cancellationToken, abortable: false, "SetPropertyAsync", name);
         }
-
-        request.AttachCancellation(this, id, cancellationToken, abortable: false);
-        return request.VoidTask;
     }
 
     private IDisposable ObservePropertyCore(string name, mpv_format format, IMpvPropertyObserver observer)
@@ -430,22 +415,25 @@ public sealed unsafe partial class MpvClient
         ArgumentException.ThrowIfNullOrEmpty(name);
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
+        using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
         ulong id = NextUserData();
+        var subscription = new MpvPropertySubscription(this, id);
         if (!TryRegisterPropertyObserver(id, observer))
             throw new ObjectDisposedException(nameof(MpvClient));
 
-        using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
-
-        int rc;
-        fixed (byte* namePtr = nameBuf.Span)
-            rc = NativeMethods.mpv_observe_property(lease.Pointer, id, (sbyte*)namePtr, format);
-
-        if (rc < 0)
+        try
+        {
+            int rc;
+            fixed (byte* namePtr = nameBuf.Span)
+                rc = NativeMethods.mpv_observe_property(lease.Pointer, id, (sbyte*)namePtr, format);
+            if (rc < 0)
+                throw MpvException.FromErrorCode(rc, $"ObserveProperty('{name}')");
+            return subscription;
+        }
+        catch
         {
             _propertyObservers.TryRemove(id, out _);
-            throw MpvException.FromErrorCode(rc, $"ObserveProperty('{name}')");
+            throw;
         }
-
-        return new MpvPropertySubscription(this, id);
     }
 }

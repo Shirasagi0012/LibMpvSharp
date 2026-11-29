@@ -66,6 +66,16 @@ public sealed class MpvNodeTests
     }
 
     [Fact]
+    public void NativeMarshaling_RejectsEmbeddedNulInMapKeysAndStringValues()
+    {
+        var invalidKey = MpvNode.FromMap(new Dictionary<string, MpvNode> { ["valid\0suffix"] = 1 });
+        var invalidValue = MpvNode.FromArray("valid", "value\0suffix");
+
+        Assert.Throws<ArgumentException>(() => MpvMarshaling.NativeMpvNodeScope.Create(invalidKey));
+        Assert.Throws<ArgumentException>(() => MpvMarshaling.NativeMpvNodeScope.Create(invalidValue));
+    }
+
+    [Fact]
     public unsafe void NativeMarshaling_RoundTripsComplexNestedMpvNode()
     {
         MpvNode original = MpvNode.FromMap(new Dictionary<string, MpvNode>

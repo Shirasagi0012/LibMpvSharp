@@ -516,6 +516,37 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         }
     }
 
+    // submit runs synchronously while its caller owns the native argument buffers.
+    internal Task<TResult> SubmitAsyncRequest<TResult>(
+        PendingMpvRequestBase<TResult> request,
+        Func<ulong, int> submit,
+        CancellationToken cancellationToken,
+        bool abortable,
+        string operation,
+        string? propertyName = null)
+    {
+        ulong id = NextUserData();
+        RegisterPendingRequestOrThrow(id, request);
+        try
+        {
+            int rc = submit(id);
+            if (rc < 0)
+            {
+                string context = propertyName is null ? operation : $"{operation}('{propertyName}')";
+                throw MpvException.FromErrorCode(rc, context);
+            }
+
+            request.AttachCancellation(this, id, cancellationToken, abortable);
+        }
+        catch (Exception ex)
+        {
+            if (_pendingRequests.TryRemove(id, out IPendingMpvRequest? pending))
+                pending.Fail(ex);
+        }
+
+        return request.Task;
+    }
+
     private void OnEventPumpFaulted(Exception fault)
     {
         Interlocked.CompareExchange(ref _pumpFault, fault, null);
@@ -533,18 +564,23 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         }
     }
 
-    internal void CancelPendingRequest(ulong id, IPendingMpvRequest request, CancellationToken cancellationToken, bool abortable)
+    internal void CancelPendingRequest(ulong id, CancellationToken cancellationToken, bool abortable)
     {
-        if (!_pendingRequests.TryRemove(id, out _))
+        if (!_pendingRequests.TryRemove(id, out IPendingMpvRequest? request))
             return;
 
-        if (abortable && _handle.TryAcquire(out SafeMpvHandle.Lease lease))
+        try
         {
-            using (lease)
-                NativeMethods.mpv_abort_async_command(lease.Pointer, id);
+            if (abortable && _handle.TryAcquire(out SafeMpvHandle.Lease lease))
+            {
+                using (lease)
+                    NativeMethods.mpv_abort_async_command(lease.Pointer, id);
+            }
         }
-
-        request.Cancel(cancellationToken);
+        finally
+        {
+            request.Cancel(cancellationToken);
+        }
     }
 
     private void FailAllPendingRequests(Exception reason)

@@ -1,5 +1,3 @@
-using LibMpv.Interop;
-
 namespace LibMpvSharp;
 
 public sealed class MpvHookContext
@@ -59,48 +57,30 @@ internal sealed class SyncMpvHookHandler(Action<MpvHookContext> handler) : IMpvH
 
 internal sealed class AsyncMpvHookHandler(Func<MpvHookContext, Task> handler) : IMpvHookHandler
 {
-    public void Invoke(MpvClient client, MpvHookContext context)
+    public void Invoke(MpvClient client, MpvHookContext context) => _ = InvokeAsync(client, context);
+
+    private async Task InvokeAsync(MpvClient client, MpvHookContext context)
     {
-        Task task;
         try
         {
-            task = handler(context);
+            Task task = handler(context) ?? throw new InvalidOperationException("The asynchronous hook handler returned a null Task.");
+            if (!task.IsCompleted)
+            {
+                await task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                // The task's producer may have run our continuation inline while holding a lock.
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            }
+
+            if (task.Exception is { } fault)
+                client.ReportUnhandledHookException(fault.InnerExceptions.Count == 1 ? fault.InnerExceptions[0] : fault);
         }
         catch (Exception ex)
         {
             client.ReportUnhandledHookException(ex);
+        }
+        finally
+        {
             context.Continue();
-            return;
         }
-
-        if (task.IsCompleted)
-        {
-            CompleteAsyncHook(task, client, context);
-            return;
-        }
-
-        _ = task.ContinueWith(
-            static (completedTask, state) =>
-            {
-                var (owner, hookContext) = ((MpvClient, MpvHookContext))state!;
-                CompleteAsyncHook(completedTask, owner, hookContext);
-            },
-            (client, context),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-    }
-
-    private static void CompleteAsyncHook(Task completedTask, MpvClient client, MpvHookContext context)
-    {
-        if (completedTask.IsFaulted && completedTask.Exception is not null)
-        {
-            Exception error = completedTask.Exception.InnerExceptions.Count == 1
-                ? completedTask.Exception.InnerExceptions[0]
-                : completedTask.Exception;
-            client.ReportUnhandledHookException(error);
-        }
-
-        context.Continue();
     }
 }

@@ -40,10 +40,10 @@ public sealed unsafe partial class MpvClient
         ArgumentNullException.ThrowIfNull(openStream);
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
+        using var protocolBuf = new MpvMarshaling.Utf8CString(protocol, stackalloc byte[64]);
         var registration = new MpvStreamCallbackBridge.ProtocolRegistration(openStream);
         GCHandle regHandle = GCHandle.Alloc(registration, GCHandleType.Normal);
 
-        using var protocolBuf = new MpvMarshaling.Utf8CString(protocol, stackalloc byte[64]);
         int rc;
         fixed (byte* protocolPtr = protocolBuf.Span)
         {
