@@ -53,7 +53,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <mpv:MpvVideoView x:Name="VideoView" Client="{Binding Client}" Backend="{Binding SelectedBackend}"
+            <mpv:MpvVideoView x:Name="VideoView" Player="{Binding Player}" Backend="{Binding SelectedBackend}"
                               NativeVo="{Binding NativeVo}" Background="{StaticResource Stage}"
                               local:PlayerBehaviors.ReadyCommand="{Binding NotifyViewReadyCommand}">
                 <mpv:MpvVideoView.Style>

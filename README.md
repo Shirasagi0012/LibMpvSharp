@@ -7,7 +7,7 @@ Modern C# bindings and UI video presenters for mainline `libmpv` targeting .NET 
 | Path | Purpose |
 | --- | --- |
 | `LibMpv.Interop/` | Low-level C ABI bindings generated from `mpv/include/mpv/` via ClangSharp. |
-| `LibMpvSharp/` | Idiomatic managed API (`MpvClient`, typed properties/commands/events, hooks, streams, OpenGL/D3D11/Software render contexts). |
+| `LibMpvSharp/` | Managed player and client APIs, typed properties, commands, events, hooks, custom streams and OpenGL/D3D11/software rendering. |
 | `LibMpvSharp.Avalonia/` | Avalonia `MpvVideoView` supporting `CompositionSurface` (Windows D3D11 / Linux DMA-BUF), `SkiaCustomVisual` (Skia Lease), `OpenGl` (`OpenGlControlBase` with X11/Wayland display plumbing), and `NativeWindow` (`NativeControlHost`). |
 | `LibMpvSharp.Wpf/` | WPF `MpvVideoView` supporting double-buffered `D3D11Image` (`D3D11` -> `D3D9Ex` -> `D3DImage`), `NativeWindow` (`HwndHost`), and `Software` (`WriteableBitmap`). |
 | `samples/LibMpvSharp.Demo.Shared/` | UI-agnostic strict-MVVM playback model, live media/playback statistics, and JSON settings persistence. |
@@ -15,6 +15,24 @@ Modern C# bindings and UI video presenters for mainline `libmpv` targeting .NET 
 | `samples/LibMpvSharp.Demo.Wpf/` | WPF XAML video player demo. |
 | `tests/` | xUnit test suites for core bindings, Avalonia, WPF, and shared demo logic. |
 | `mpv/` | Upstream `mpv` submodule (mainline, including `render_d3d11.h`). |
+
+## Player and client lifetime
+
+`MpvPlayer.Create` applies startup options and returns an initialized playback core. Create a client for each independent command and event connection. Each client has its own subscriptions, hooks and pending requests, while playback state is shared.
+
+```csharp
+using var player = MpvPlayer.Create(config => config.SetOption("vo", "libmpv"));
+using var playback = player.CreateClient("playback");
+using var renderer = player.CreateSoftwareRenderContext();
+
+await playback.CommandAsync("loadfile", path);
+```
+
+Register custom stream protocols on the player. They remain available to later clients even after the registering code closes its playback client. Closing the player detaches all its clients and waits for the native core to exit.
+
+The rendering host must dispose the active render context before closing the player. Closing a player with a live renderer throws and can be retried after release. For OpenGL, keep the original GL context current during disposal. If it has already been lost, the host cannot safely free that renderer and the native core stays allocated.
+
+In Avalonia and WPF, bind the view's `Player` property. Avalonia hosts can await `view.DetachAsync()` while the UI dispatcher is running to know when rendering resources have been released. Inside a client event handler, use `DisposeAsync` and yield back to the event pump so it can finish the current callback.
 
 ## Build and Run
 

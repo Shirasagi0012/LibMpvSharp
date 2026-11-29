@@ -6,29 +6,23 @@ namespace LibMpvSharp;
 
 public abstract unsafe class MpvRenderContext : IDisposable
 {
-    private readonly MpvClient _owner;
-    private readonly SafeMpvHandle _clientHandle;
-    private readonly Lock _callbackLock = new();
+    private readonly MpvPlayer _owner;
     private readonly Lock _nativeLock = new();
 
-    private mpv_render_context* _ctx;
+    private volatile mpv_render_context* _ctx;
     private GCHandle _updateCallbackHandle;
-    private UpdateCallbackState? _updateCallbackState;
-    private int _disposed;
 
     private protected MpvRenderContext(
-        MpvClient owner,
-        SafeMpvHandle clientHandle,
-        mpv_render_context* nativeContext,
+        MpvPlayer owner,
+        mpv_render_param* parameters,
         bool advancedControl)
     {
         _owner = owner;
-        _clientHandle = clientHandle;
-        _ctx = nativeContext;
+        _ctx = owner.CreateNativeRenderContext(parameters);
         AdvancedControl = advancedControl;
     }
 
-    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+    public bool IsDisposed => _ctx is null;
 
     public bool AdvancedControl { get; }
 
@@ -136,55 +130,27 @@ public abstract unsafe class MpvRenderContext : IDisposable
         MpvException.ThrowIfFailed(rc, nameof(SkipRender));
     }
 
+    /// <summary>Frees the native renderer. For OpenGL, make its original GL context current before calling.</summary>
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
-
-        GCHandle oldCallbackHandle;
-        lock (_callbackLock)
+        lock (_nativeLock)
         {
-            _updateCallbackState?.Detach();
-            _updateCallbackState = null;
+            if (_ctx is null)
+                return;
 
-            mpv_render_context* ctxForCallback = _ctx;
-            if (ctxForCallback is not null)
-                NativeMethods.mpv_render_context_set_update_callback(ctxForCallback, null, null);
-
-            oldCallbackHandle = _updateCallbackHandle;
-            _updateCallbackHandle = default;
-        }
-
-        if (oldCallbackHandle.IsAllocated)
-            oldCallbackHandle.Free();
-
-        try
-        {
-            using (_nativeLock.EnterScope())
-            {
-                mpv_render_context* ctxToFree = _ctx;
-                _ctx = null;
-
-                if (ctxToFree is not null)
-                    NativeMethods.mpv_render_context_free(ctxToFree);
-            }
-        }
-        finally
-        {
+            ReplaceUpdateCallback(null);
+            NativeMethods.mpv_render_context_free(_ctx);
             DisposeBackendResources();
+            _ctx = null;
             _owner.ReleaseRenderContextSlot();
-            _clientHandle.ReleaseRef();
         }
     }
 
     private protected NativeOperationScope EnterNativeOperation()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-            throw new ObjectDisposedException(GetType().Name);
-
         Lock.Scope lockScope = _nativeLock.EnterScope();
         mpv_render_context* ctx = _ctx;
-        if (Volatile.Read(ref _disposed) != 0 || ctx is null)
+        if (ctx is null)
         {
             lockScope.Dispose();
             throw new ObjectDisposedException(GetType().Name);
@@ -261,39 +227,25 @@ public abstract unsafe class MpvRenderContext : IDisposable
 
     private void SetUpdateCallbackCore(Action? callback, IMpvEventDispatcher? dispatcher)
     {
-        GCHandle oldHandle;
-
-        lock (_callbackLock)
+        lock (_nativeLock)
         {
-            mpv_render_context* ctx = _ctx;
-            if (Volatile.Read(ref _disposed) != 0 || ctx is null)
-                throw new ObjectDisposedException(GetType().Name);
-
-            _updateCallbackState?.Detach();
-            oldHandle = _updateCallbackHandle;
-
-            if (callback is null)
-            {
-                _updateCallbackState = null;
-                _updateCallbackHandle = default;
-                NativeMethods.mpv_render_context_set_update_callback(ctx, null, null);
-            }
-            else
-            {
-                var newState = new UpdateCallbackState(callback, dispatcher);
-                GCHandle newHandle = GCHandle.Alloc(newState, GCHandleType.Normal);
-
-                _updateCallbackState = newState;
-                _updateCallbackHandle = newHandle;
-                NativeMethods.mpv_render_context_set_update_callback(
-                    ctx,
-                    &OnNativeUpdateCallback,
-                    (void*)GCHandle.ToIntPtr(newHandle));
-            }
+            ObjectDisposedException.ThrowIf(_ctx is null, this);
+            ReplaceUpdateCallback(callback is null ? null : new UpdateCallbackState(callback, dispatcher));
         }
+    }
 
-        if (oldHandle.IsAllocated)
-            oldHandle.Free();
+    private void ReplaceUpdateCallback(UpdateCallbackState? state)
+    {
+        GCHandle previous = _updateCallbackHandle;
+        GCHandle next = state is null ? default : GCHandle.Alloc(state);
+        if (previous.IsAllocated)
+            ((UpdateCallbackState)previous.Target!).Detach();
+
+        NativeMethods.mpv_render_context_set_update_callback(
+            _ctx, state is null ? null : &OnNativeUpdateCallback, (void*)GCHandle.ToIntPtr(next));
+        _updateCallbackHandle = next;
+        if (previous.IsAllocated)
+            previous.Free();
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

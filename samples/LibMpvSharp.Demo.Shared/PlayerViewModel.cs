@@ -4,7 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace LibMpvSharp.Demo.Shared;
 
-/// <summary>UI-thread playback model. Owns the client and settings store for one player window.</summary>
+/// <summary>UI-thread playback model. Owns the player, its control client, and the window's settings.</summary>
 public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable where TBackend : struct, Enum
 {
     private readonly IUiDispatcher _dispatcher;
@@ -19,30 +19,36 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
     private bool _disposed;
 
     public PlayerViewModel(IUiDispatcher dispatcher, IFilePickerService filePicker, SettingsStore settingsStore,
-        Action<MpvClient>? configureClient = null)
+        Action<MpvPlayerConfiguration>? configure = null)
     {
         _dispatcher = dispatcher;
         _filePicker = filePicker;
         _store = settingsStore;
         _settings = settingsStore.Load();
         _settings = _settings with { Backend = SelectedBackend.ToString() };
-        Client = new MpvClient(new MpvClientOptions { EventDispatcher = new EventDispatcher(dispatcher) });
+        MpvPlayer? player = null;
         try
         {
-            Client.SetOption("vo", "libmpv");
-            Client.SetOption("osd-level", "0");
-            ApplyPlaybackOptions(_settings, previous: null);
-            configureClient?.Invoke(Client);
-            Client.Initialize();
+            player = MpvPlayer.Create(config =>
+            {
+                config.SetOption("vo", "libmpv");
+                config.SetOption("osd-level", "0");
+                foreach (var (name, value) in ChangedPlaybackOptions(_settings, previous: null))
+                    config.SetOption(name, value);
+                configure?.Invoke(config);
+            });
+            Client = player.CreateClient(options: new MpvClientOptions { EventDispatcher = new EventDispatcher(dispatcher) });
             ObservePlayback();
         }
         catch
         {
-            Dispose();
+            try { player?.Dispose(); }
+            finally { _store.Dispose(); }
             throw;
         }
     }
 
+    public MpvPlayer Player => Client.Player;
     public MpvClient Client { get; }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(PositionText))]
@@ -304,16 +310,23 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
     {
         if (_disposed)
             return;
-        _disposed = true;
         Interlocked.Exchange(ref _statsTimer, null)?.Dispose();
+        try { Player.Dispose(); }
+        catch when (!Player.IsDisposed)
+        {
+            // The view may still own its renderer. Keep the model usable until it detaches.
+            RefreshStats();
+            throw;
+        }
         Client.FileLoaded -= OnFileLoaded;
         Client.EndFile -= OnEndFile;
         Client.VideoReconfig -= OnReconfig;
         Client.AudioReconfig -= OnReconfig;
         foreach (var observation in _observations)
             observation.Dispose();
-        try { Client.Dispose(); }
-        finally { _store.Dispose(); }
+        _observations.Clear();
+        _store.Dispose();
+        _disposed = true;
     }
 
     private sealed class EventDispatcher(IUiDispatcher dispatcher) : IMpvEventDispatcher

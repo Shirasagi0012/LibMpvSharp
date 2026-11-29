@@ -116,24 +116,38 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
         WithWindow(MpvAvaloniaBackend.Auto, ExerciseSwitching));
 
     [WindowsDesktopFact]
-    public Task ReplacesClientDuringHiddenSkiaInitialization() => desktop.Run(() =>
+    public Task DetachCompletesWhileSkiaIsStillStarting() => desktop.Run(() =>
+        WithWindow(MpvAvaloniaBackend.SkiaCustomVisual, async (_, view, client, _) =>
+        {
+            view.IsVisible = false;
+            await Until(() => ElementComposition.GetElementChildVisual(view) is CompositionCustomVisual,
+                "creation of the hidden Skia visual", view);
+            Assert.False(view.IsReady);
+            await Task.WhenAll(view.DetachAsync(), view.DetachAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(view.Player);
+            using var renderer = client.Player.CreateSoftwareRenderContext();
+        }));
+
+    [WindowsDesktopFact]
+    public Task ReplacesPlayerDuringHiddenSkiaInitialization() => desktop.Run(() =>
         WithWindow(MpvAvaloniaBackend.SkiaCustomVisual, async (_, view, original, path) =>
         {
             view.IsVisible = false;
             await Until(() => ElementComposition.GetElementChildVisual(view) is CompositionCustomVisual,
                 "creation of the hidden Skia visual", view);
-            using var replacement = new MpvClient();
-            replacement.SetOption("ao", "null");
-            replacement.Initialize();
-            view.Client = replacement;
-            view.Backend = MpvAvaloniaBackend.CompositionSurface;
-            view.IsVisible = true;
-            await WaitReady(view, MpvAvaloniaBackend.CompositionSurface);
-            using var previousContext = original.CreateSoftwareRenderContext(new());
-            await Task.Run(() => replacement.Command("loadfile", path));
-            await CheckColorBars(view);
-            view.Client = null;
-            await Until(() => !view.IsReady && view.ActiveBackend == null, "release of the replacement client", view);
+            using var replacement = MpvPlayer.Create(c => c.SetOption("ao", "null"));
+            using var replacementClient = replacement.CreateClient();
+            view.Player = replacement;
+            try
+            {
+                view.Backend = MpvAvaloniaBackend.CompositionSurface;
+                view.IsVisible = true;
+                await WaitReady(view, MpvAvaloniaBackend.CompositionSurface);
+                using var previousContext = original.Player.CreateSoftwareRenderContext(new());
+                await Task.Run(() => replacementClient.Command("loadfile", path));
+                await CheckColorBars(view);
+            }
+            finally { await view.DetachAsync(); }
         }));
 
     private static async Task WithWindow(MpvAvaloniaBackend backend, Func<Window, MpvVideoView, MpvClient, string, Task> exercise,
@@ -141,14 +155,16 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
     {
         var path = Path.Combine(AppContext.BaseDirectory, $"{Guid.NewGuid():N}.y4m");
         WriteColorBars(path, animateBars);
-        using var client = new MpvClient();
-        client.SetOption("vo", "libmpv");
-        client.SetOption("ao", "null");
-        client.SetOption("keep-open", "yes");
-        client.SetOption("osd-level", 0L);
-        client.Initialize();
+        using var player = MpvPlayer.Create(config =>
+        {
+            config.SetOption("vo", "libmpv");
+            config.SetOption("ao", "null");
+            config.SetOption("keep-open", "yes");
+            config.SetOption("osd-level", 0L);
+        });
+        using var client = player.CreateClient();
 
-        var view = new MpvVideoView { Backend = backend, Client = client };
+        var view = new MpvVideoView { Backend = backend, Player = player };
         var window = new Window { Content = view, Width = 192, Height = 144, Title = "libmpv integration test" };
         window.Show();
         try
@@ -157,6 +173,7 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
         }
         finally
         {
+            await view.DetachAsync();
             window.Close();
             await Task.Run(() => client.Command("stop"));
             File.Delete(path);
@@ -224,10 +241,11 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
         await WaitReady(view, MpvAvaloniaBackend.CompositionSurface);
         Assert.Null(view.LastError);
         await CheckColorBars(view);
-        view.Client = null;
-        await Until(() => view.ActiveBackend == null && !view.IsReady, "the client to detach", view);
+        await view.DetachAsync();
+        Assert.Null(view.ActiveBackend);
+        Assert.False(view.IsReady);
         Assert.False(client.IsDisposed);
-        using var reclaimed = client.CreateSoftwareRenderContext(new());
+        using var reclaimed = client.Player.CreateSoftwareRenderContext(new());
     }
 
     private static Task WaitReady(MpvVideoView view, MpvAvaloniaBackend backend)
@@ -268,9 +286,12 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
             }
             if (correct) return;
             if (time.Elapsed > TimeSpan.FromSeconds(8))
+            {
+                using var diagnosticClient = view.Player!.CreateClient();
                 throw new XunitException($"{view.ActiveBackend} expected {(secondPattern ? "green above yellow" : "red above blue")}, observed {top} above {bottom}. " +
                     string.Join(", ", new[] { "vid", "options/vid", "path", "time-pos", "vo", "current-vo", "pause" }
-                        .Select(key => $"{key}={(view.Client!.TryGetPropertyString(key, out var value) ? value : "<unavailable>")}")));
+                        .Select(key => $"{key}={(diagnosticClient.TryGetPropertyString(key, out var value) ? value : "<unavailable>")}")));
+            }
             await Task.Delay(40);
         }
     }

@@ -1,93 +1,23 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using LibMpv.Interop;
 
 namespace LibMpvSharp;
 
-internal sealed class MpvCoreResourceTracker
-{
-    private readonly Lock _handlesLock = new();
-    private List<GCHandle>? _coreLifetimeHandles;
-    private int _activeHandles = 1;
-    private int _hasActiveRenderContext;
-
-    public void AddHandle() => Interlocked.Increment(ref _activeHandles);
-
-    public void TrackCoreLifetimeHandle(GCHandle handle)
-    {
-        lock (_handlesLock)
-        {
-            _coreLifetimeHandles ??= [];
-            _coreLifetimeHandles.Add(handle);
-        }
-    }
-
-    public bool TryAcquireRenderContextSlot() =>
-        Interlocked.CompareExchange(ref _hasActiveRenderContext, 1, 0) == 0;
-
-    public void ReleaseRenderContextSlot() =>
-        Volatile.Write(ref _hasActiveRenderContext, 0);
-
-    public void ReleaseHandle()
-    {
-        if (Interlocked.Decrement(ref _activeHandles) != 0)
-            return;
-
-        List<GCHandle>? handles;
-        lock (_handlesLock)
-        {
-            handles = _coreLifetimeHandles;
-            _coreLifetimeHandles = null;
-        }
-
-        if (handles is null)
-            return;
-
-        foreach (GCHandle handle in handles)
-        {
-            if (handle.IsAllocated)
-                handle.Free();
-        }
-    }
-}
-
 internal sealed unsafe class SafeMpvHandle : SafeHandle
 {
     private readonly bool _terminateOnDestroy;
-    private readonly MpvCoreResourceTracker? _coreTracker;
+    private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public override bool IsInvalid => handle == IntPtr.Zero;
+    public Task Released => _released.Task;
 
     public Lease Acquire() => new(this);
 
-    internal bool TryAddRef()
-    {
-        if (IsClosed || IsInvalid)
-            return false;
-
-        bool addedRef = false;
-        try
-        {
-            DangerousAddRef(ref addedRef);
-            return addedRef;
-        }
-        catch (ObjectDisposedException)
-        {
-            return false;
-        }
-    }
-
-    internal void ReleaseRef() => DangerousRelease();
-
     public bool TryAcquire(out Lease lease)
     {
-        if (IsClosed || IsInvalid)
-        {
-            lease = default;
-            return false;
-        }
-
         try
         {
-            lease = new Lease(this);
+            lease = Acquire();
             return true;
         }
         catch (ObjectDisposedException)
@@ -97,35 +27,38 @@ internal sealed unsafe class SafeMpvHandle : SafeHandle
         }
     }
 
-    internal SafeMpvHandle(mpv_handle* handle, bool terminateOnDestroy, MpvCoreResourceTracker? coreTracker = null)
-        : base(invalidHandleValue: IntPtr.Zero, ownsHandle: true)
+    internal SafeMpvHandle(mpv_handle* pointer, bool terminateOnDestroy)
+        : base(IntPtr.Zero, ownsHandle: true)
     {
-        ArgumentNullException.ThrowIfNull(handle);
+        ArgumentNullException.ThrowIfNull(pointer);
         _terminateOnDestroy = terminateOnDestroy;
-        _coreTracker = coreTracker;
-        SetHandle((nint)handle);
+        SetHandle((nint)pointer);
     }
 
     protected override bool ReleaseHandle()
     {
-        var ctx = (mpv_handle*)handle;
-        handle = IntPtr.Zero;
-
-        try
-        {
-            if (_terminateOnDestroy)
-                NativeMethods.mpv_terminate_destroy(ctx);
-            else
-                NativeMethods.mpv_destroy(ctx);
-        }
-        finally
-        {
-            _coreTracker?.ReleaseHandle();
-        }
-
+        // The last lease can be returned on a UI, render or finalizer thread.
+        ThreadPool.UnsafeQueueUserWorkItem(static owner => owner.ReleaseNative(), this, preferLocal: false);
         return true;
     }
 
+    private void ReleaseNative()
+    {
+        try
+        {
+            var pointer = (mpv_handle*)handle;
+            if (_terminateOnDestroy)
+                NativeMethods.mpv_terminate_destroy(pointer);
+            else
+                NativeMethods.mpv_destroy(pointer);
+            handle = IntPtr.Zero;
+            _released.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            _released.TrySetException(ex);
+        }
+    }
 
     public ref struct Lease : IDisposable
     {

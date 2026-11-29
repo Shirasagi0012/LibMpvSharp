@@ -13,7 +13,7 @@ internal abstract class FrameProducer : IDisposable
     public abstract SharedFrame Allocate(PixelSize size);
     public abstract void Dispose();
 
-    public static FrameProducer Create(MpvClient client, ICompositionGpuInterop interop,
+    public static FrameProducer Create(MpvPlayer player, ICompositionGpuInterop interop,
         bool x11, MpvNativeDisplayProvider? display)
     {
         if (OperatingSystem.IsWindows())
@@ -21,12 +21,12 @@ internal abstract class FrameProducer : IDisposable
             foreach (var type in new[] { D3D11TextureNtHandle, D3D11TextureGlobalSharedHandle })
                 if (interop.SupportedImageHandleTypes.Contains(type) &&
                     interop.GetSynchronizationCapabilities(type).HasFlag(KeyedMutex))
-                    return new D3dProducer(client, interop.DeviceLuid, type);
+                    return new D3dProducer(player, interop.DeviceLuid, type);
             throw new PlatformNotSupportedException("The compositor does not import D3D11 textures with a keyed mutex.");
         }
         if (OperatingSystem.IsLinux() && interop.SupportedImageHandleTypes.Contains(DmaBufFileDescriptor) &&
             interop.GetSynchronizationCapabilities(DmaBufFileDescriptor).HasFlag(Automatic))
-            return new EglProducer(client, x11, display, interop.SupportedDmaBufFormats);
+            return new EglProducer(player, x11, display, interop.SupportedDmaBufFormats);
         throw new PlatformNotSupportedException("The compositor has no compatible external image import and synchronization mechanism.");
     }
 }

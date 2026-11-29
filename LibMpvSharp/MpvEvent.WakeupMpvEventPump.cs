@@ -70,7 +70,9 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
 
         using (lease)
         {
-            _selfHandle = GCHandle.Alloc(this, GCHandleType.Normal);
+            // The player owns the pump and unregisters this slot during teardown. A native
+            // wakeup must not root the user dispatcher and its entire player graph.
+            _selfHandle = GCHandle.Alloc(this, GCHandleType.Weak);
             try
             {
                 NativeMethods.mpv_set_wakeup_callback(lease.Pointer, &OnNativeWakeup, (void*)GCHandle.ToIntPtr(_selfHandle));

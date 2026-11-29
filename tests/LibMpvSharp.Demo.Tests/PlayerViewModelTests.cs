@@ -30,10 +30,26 @@ public sealed class PlayerViewModelTests : IDisposable
 
         _player = new(_ui, new FilePicker(Clip), new(SettingsPath), client =>
         {
-            Assert.False(client.IsInitialized);
             client.SetOption("vo", "null");
             client.SetOption("ao", "null");
         });
+    }
+
+    [Fact]
+    public void DisposeCanBeRetriedAfterTheViewReleasesItsRenderer()
+    {
+        using (var renderer = _player.Player.CreateSoftwareRenderContext())
+        {
+            Assert.Throws<InvalidOperationException>(_player.Dispose);
+            Assert.False(_player.Client.IsDisposed);
+            _player.Volume = 63;
+            Assert.Equal(63.0, _player.Client.GetPropertyDouble("volume"), precision: 3);
+        }
+
+        _player.Dispose();
+        Assert.True(_player.Player.IsDisposed);
+        using var settings = new SettingsStore(SettingsPath);
+        Assert.Equal(63, settings.Load().Volume);
     }
 
     [Fact]

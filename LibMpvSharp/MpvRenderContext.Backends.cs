@@ -9,12 +9,11 @@ public sealed unsafe class MpvOpenGlRenderContext : MpvRenderContext
     private GCHandle _procAddressHandle;
 
     internal MpvOpenGlRenderContext(
-        MpvClient owner,
-        SafeMpvHandle clientHandle,
-        mpv_render_context* nativeContext,
+        MpvPlayer owner,
+        mpv_render_param* parameters,
         bool advancedControl,
         GCHandle procAddressHandle)
-        : base(owner, clientHandle, nativeContext, advancedControl)
+        : base(owner, parameters, advancedControl)
     {
         _procAddressHandle = procAddressHandle;
     }
@@ -89,11 +88,10 @@ public sealed unsafe class MpvOpenGlRenderContext : MpvRenderContext
 public sealed unsafe class MpvD3d11RenderContext : MpvRenderContext
 {
     internal MpvD3d11RenderContext(
-        MpvClient owner,
-        SafeMpvHandle clientHandle,
-        mpv_render_context* nativeContext,
+        MpvPlayer owner,
+        mpv_render_param* parameters,
         bool advancedControl)
-        : base(owner, clientHandle, nativeContext, advancedControl)
+        : base(owner, parameters, advancedControl)
     {
     }
 
@@ -132,11 +130,10 @@ public sealed unsafe class MpvD3d11RenderContext : MpvRenderContext
 public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
 {
     internal MpvSoftwareRenderContext(
-        MpvClient owner,
-        SafeMpvHandle clientHandle,
-        mpv_render_context* nativeContext,
+        MpvPlayer owner,
+        mpv_render_param* parameters,
         bool advancedControl)
-        : base(owner, clientHandle, nativeContext, advancedControl)
+        : base(owner, parameters, advancedControl)
     {
     }
 

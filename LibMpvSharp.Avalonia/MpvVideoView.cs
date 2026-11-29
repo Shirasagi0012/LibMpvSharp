@@ -20,8 +20,8 @@ public sealed record MpvNativeDisplayProvider(nint X11Display = 0, nint WaylandD
 
 public sealed class MpvVideoView : Control
 {
-    public static readonly StyledProperty<MpvClient?> ClientProperty =
-        AvaloniaProperty.Register<MpvVideoView, MpvClient?>(nameof(Client));
+    public static readonly StyledProperty<MpvPlayer?> PlayerProperty =
+        AvaloniaProperty.Register<MpvVideoView, MpvPlayer?>(nameof(Player));
     public static readonly StyledProperty<MpvAvaloniaBackend> BackendProperty =
         AvaloniaProperty.Register<MpvVideoView, MpvAvaloniaBackend>(nameof(Backend));
     public static readonly StyledProperty<string> NativeVoProperty =
@@ -36,9 +36,11 @@ public sealed class MpvVideoView : Control
         AvaloniaProperty.RegisterDirect<MpvVideoView, Exception?>(nameof(LastError), v => v.LastError);
 
     private TopLevel? _root;
+    private MpvClient? _client;
+    private TaskCompletionSource? _detaching;
     private Presenter? _presenter;
     private Presenter? _starting;
-    private SuspendedVideo? _suspended;
+    private string? _suspendedTrack;
     private Control? _child;
     private CancellationTokenSource? _transition;
     private bool _scheduled, _dirty;
@@ -47,8 +49,18 @@ public sealed class MpvVideoView : Control
     private bool _ready;
     private Exception? _error;
 
-    /// <summary>The caller owns and initializes the client.</summary>
-    public MpvClient? Client { get => GetValue(ClientProperty); set => SetValue(ClientProperty, value); }
+    /// <summary>The player displayed by this view. Its lifetime belongs to the caller.</summary>
+    public MpvPlayer? Player { get => GetValue(PlayerProperty); set => SetValue(PlayerProperty, value); }
+
+    /// <summary>Clears the player and waits for the view to release its presenter and client.</summary>
+    public Task DetachAsync()
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        SetCurrentValue(PlayerProperty, null);
+        if (!_scheduled)
+            return _presenter != null && _error != null ? Task.FromException(_error) : Task.CompletedTask;
+        return (_detaching ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    }
     public MpvAvaloniaBackend Backend { get => GetValue(BackendProperty); set => SetValue(BackendProperty, value); }
     public string NativeVo { get => GetValue(NativeVoProperty); set => SetValue(NativeVoProperty, value); }
     public MpvNativeDisplayProvider? NativeDisplayProvider { get => GetValue(NativeDisplayProviderProperty); set => SetValue(NativeDisplayProviderProperty, value); }
@@ -78,9 +90,9 @@ public sealed class MpvVideoView : Control
         _root = null;
         // OpenGlControlBase destroys its context synchronously when Avalonia detaches the
         // child. Disable its VO before that callback, while the GL context is still usable.
-        if (_presenter is OpenGlPresenter { Client.IsInitialized: true } gl && _suspended == null)
+        if (_presenter is OpenGlPresenter { Client.IsDisposed: false } gl && _suspendedTrack == null)
         {
-            try { _suspended = SuspendedVideo.Capture(gl.Client); }
+            try { _suspendedTrack = SuspendVideo(gl.Client); }
             catch (ObjectDisposedException) when (gl.Client.IsDisposed) { }
         }
         ElementComposition.SetElementChildVisual(this, null);
@@ -91,7 +103,7 @@ public sealed class MpvVideoView : Control
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == ClientProperty || change.Property == BackendProperty ||
+        if (change.Property == PlayerProperty || change.Property == BackendProperty ||
             change.Property == NativeDisplayProviderProperty ||
             (change.Property == NativeVoProperty && Backend == MpvAvaloniaBackend.NativeWindow))
             Schedule();
@@ -160,13 +172,24 @@ public sealed class MpvVideoView : Control
                 finally { _transition = null; }
             }
         }
-        finally { _scheduled = false; }
+        finally
+        {
+            _scheduled = false;
+            var detaching = _detaching;
+            _detaching = null;
+            if (Player != null)
+                detaching?.TrySetCanceled();
+            else if (_error != null)
+                detaching?.TrySetException(_error);
+            else
+                detaching?.TrySetResult();
+        }
     }
 
     private async Task SwitchAsync(CancellationToken token)
     {
         var failure = _failure;
-        var next = _root == null ? null : Client;
+        var next = _root == null ? null : Player;
         var old = _presenter;
         _presenter = null;
         SetAndRaise(LastErrorProperty, ref _error, null);
@@ -174,18 +197,25 @@ public sealed class MpvVideoView : Control
         // Keep pumping the window dispatcher while mpv switches VOs (Win32 can send synchronous messages).
         try
         {
-            if (_suspended == null && old?.Client is { IsInitialized: true } previous)
-                _suspended = await Task.Run(() => SuspendedVideo.Capture(previous));
+            if (_suspendedTrack == null && old is { Client.IsDisposed: false })
+                _suspendedTrack = await Task.Run(() => SuspendVideo(old.Client));
         }
         finally
         {
             try
             {
-                if (old != null) await old.DisposeAsync();
-                if (_suspended != null && _suspended.Client != Client) await ResumeVideo();
+                if (old != null) await ReleasePresenterAsync(old);
+                if (_client != null && _client.Player != Player) await ResumeVideo();
             }
             finally
             {
+                if (_client != null && _client.Player != Player)
+                {
+                    var previousClient = _client;
+                    _client = null;
+                    _suspendedTrack = null;
+                    await previousClient.DisposeAsync();
+                }
                 SetAndRaise(IsReadyProperty, ref _ready, false);
                 SetAndRaise(ActiveBackendProperty, ref _active, null);
             }
@@ -195,13 +225,14 @@ public sealed class MpvVideoView : Control
         if (next == null) return;
         if (failure is { } failed && (Backend != MpvAvaloniaBackend.Auto || failed.Source is not GpuPresenter))
             throw failed.Error;
-        if (_suspended == null)
-            _suspended = await Task.Run(() => SuspendedVideo.Capture(next));
+        var client = _client ??= next.CreateClient();
+        if (_suspendedTrack == null)
+            _suspendedTrack = await Task.Run(() => SuspendVideo(client));
 
-        await AttachAsync(next, failure?.Source, token);
+        await AttachAsync(client, failure?.Source, token);
     }
 
-    private async Task AttachAsync(MpvClient next, Presenter? failedSource, CancellationToken token)
+    private async Task AttachAsync(MpvClient client, Presenter? failedSource, CancellationToken token)
     {
         MpvAvaloniaBackend[] candidates = Backend != MpvAvaloniaBackend.Auto
             ? [Backend]
@@ -220,17 +251,17 @@ public sealed class MpvVideoView : Control
             backend = candidates[i];
             Presenter presenter = backend switch
             {
-                MpvAvaloniaBackend.OpenGl => new OpenGlPresenter(this, next),
-                MpvAvaloniaBackend.NativeWindow => new NativePresenter(this, next, NativeVo),
+                MpvAvaloniaBackend.OpenGl => new OpenGlPresenter(this, client),
+                MpvAvaloniaBackend.NativeWindow => new NativePresenter(this, client, NativeVo),
                 MpvAvaloniaBackend.CompositionSurface or MpvAvaloniaBackend.SkiaCustomVisual =>
-                    new GpuPresenter(this, next, backend == MpvAvaloniaBackend.SkiaCustomVisual),
+                    new GpuPresenter(this, client, backend == MpvAvaloniaBackend.SkiaCustomVisual),
                 _ => throw new ArgumentOutOfRangeException(nameof(Backend))
             };
             try
             {
                 _starting = presenter;
                 if (backend != MpvAvaloniaBackend.NativeWindow)
-                    await Task.Run(() => next.SetProperty("vo", "libmpv"));
+                    await Task.Run(() => client.SetProperty("vo", "libmpv"));
                 token.ThrowIfCancellationRequested();
                 await presenter.StartAsync(token);
                 token.ThrowIfCancellationRequested();
@@ -240,13 +271,11 @@ public sealed class MpvVideoView : Control
             }
             catch (Exception) when (i < candidates.Length - 1 && !token.IsCancellationRequested)
             {
-                _presenter = null;
-                await presenter.DisposeAsync();
+                await ReleasePresenterAsync(presenter);
             }
             catch
             {
-                _presenter = null;
-                await presenter.DisposeAsync();
+                await ReleasePresenterAsync(presenter);
                 throw;
             }
             finally { _starting = null; }
@@ -258,22 +287,29 @@ public sealed class MpvVideoView : Control
         Ready?.Invoke(this, EventArgs.Empty);
     }
 
-    private async Task ResumeVideo()
+    private async ValueTask ReleasePresenterAsync(Presenter presenter)
     {
-        if (_suspended is not { } video) return;
-        if (video.Client.IsInitialized)
-            await Task.Run(() => video.Client.SetProperty("vid", video.Selection));
-        _suspended = null;
+        try { await presenter.DisposeAsync(); }
+        catch
+        {
+            _presenter = presenter;
+            throw;
+        }
+        _presenter = null;
     }
 
-    private sealed record SuspendedVideo(MpvClient Client, string Selection)
+    private async Task ResumeVideo()
     {
-        public static SuspendedVideo Capture(MpvClient client)
-        {
-            var selection = client.GetPropertyString("options/vid");
-            client.SetProperty("vid", "no");
-            return new(client, selection);
-        }
+        if (_suspendedTrack is { } track && _client is { IsDisposed: false } client)
+            await Task.Run(() => client.SetProperty("vid", track));
+        _suspendedTrack = null;
+    }
+
+    private static string SuspendVideo(MpvClient client)
+    {
+        var selection = client.GetPropertyString("options/vid");
+        client.SetProperty("vid", "no");
+        return selection;
     }
 }
 

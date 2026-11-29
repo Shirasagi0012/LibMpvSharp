@@ -116,7 +116,10 @@ public partial class PlayerViewModel<TBackend>
             return;
 
         if (!fromClient)
-            ApplyPlaybackOptions(next, previous);
+        {
+            foreach (var (name, value) in ChangedPlaybackOptions(next, previous))
+                ApplyPlaybackProperty(name, value);
+        }
         // Changing the bound presenter invalidates readiness until the new presenter raises Ready.
         if (next.Backend != previous.Backend || next.NativeVo != previous.NativeVo && next.Backend == "NativeWindow")
             _viewReady = false;
@@ -129,46 +132,40 @@ public partial class PlayerViewModel<TBackend>
             RefreshStats();
     }
 
-    private void ApplyPlaybackOptions(PlayerSettings current, PlayerSettings? previous)
+    private static IEnumerable<(string Name, string Value)> ChangedPlaybackOptions(PlayerSettings current, PlayerSettings? previous)
     {
         if (current.KeepOpen != previous?.KeepOpen)
-            Apply("keep-open", YesNo(current.KeepOpen));
+            yield return ("keep-open", YesNo(current.KeepOpen));
         if (current.HardwareDecoding != previous?.HardwareDecoding)
-            Apply("hwdec", current.HardwareDecoding);
+            yield return ("hwdec", current.HardwareDecoding);
         if (current.Volume != previous?.Volume)
-            Apply("volume", current.Volume.ToString(CultureInfo.InvariantCulture));
+            yield return ("volume", current.Volume.ToString(CultureInfo.InvariantCulture));
         if (current.Muted != previous?.Muted)
-            Apply("mute", YesNo(current.Muted));
+            yield return ("mute", YesNo(current.Muted));
         if (current.Speed != previous?.Speed)
-            Apply("speed", current.Speed.ToString(CultureInfo.InvariantCulture));
+            yield return ("speed", current.Speed.ToString(CultureInfo.InvariantCulture));
         if (current.LoopFile != previous?.LoopFile)
-            Apply("loop-file", current.LoopFile ? "inf" : "no");
+            yield return ("loop-file", current.LoopFile ? "inf" : "no");
         if (current.Deband != previous?.Deband)
-            Apply("deband", YesNo(current.Deband));
+            yield return ("deband", YesNo(current.Deband));
         if (current.Interpolation != previous?.Interpolation)
-            Apply("interpolation", YesNo(current.Interpolation));
+            yield return ("interpolation", YesNo(current.Interpolation));
         if (current.Scale != previous?.Scale)
-            Apply("scale", current.Scale);
+            yield return ("scale", current.Scale);
         if (current.VideoSync != previous?.VideoSync)
-            Apply("video-sync", current.VideoSync);
+            yield return ("video-sync", current.VideoSync);
         if (current.AudioPitchCorrection != previous?.AudioPitchCorrection)
-            Apply("audio-pitch-correction", YesNo(current.AudioPitchCorrection));
+            yield return ("audio-pitch-correction", YesNo(current.AudioPitchCorrection));
 
         static string YesNo(bool value) => value ? "yes" : "no";
+    }
 
-        void Apply(string name, string value)
+    private void ApplyPlaybackProperty(string name, string value)
+    {
+        try { Client.SetProperty(name, value); }
+        catch (MpvException ex) when (ex.ErrorCode is MpvError.PropertyUnavailable or MpvError.PropertyNotFound)
         {
-            if (previous is null)
-            {
-                Client.SetOption(name, value);
-                return;
-            }
-
-            try { Client.SetProperty(name, value); }
-            catch (MpvException ex) when (ex.ErrorCode is MpvError.PropertyUnavailable or MpvError.PropertyNotFound)
-            {
-                // Some options are unavailable on the current output driver.
-            }
+            // Some options are unavailable on the current output driver.
         }
     }
 }

@@ -24,14 +24,13 @@ public sealed class MpvAdvancedFeaturesTests
 
         try
         {
-            using MpvClient client = MpvClient.CreateAndInitialize(
-                new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Manual },
-                c =>
-                {
-                    c.SetOption("vo", "null");
-                    c.SetOption("ao", "null");
-                    c.LoadConfigFile(tempFile);
-                });
+            using MpvPlayer player = MpvPlayer.Create(c =>
+            {
+                c.SetOption("vo", "null");
+                c.SetOption("ao", "null");
+                c.LoadConfigFile(tempFile);
+            });
+            using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
 
             Assert.Equal(67.0, client.GetPropertyDouble("volume"), precision: 3);
             Assert.True(client.GetPropertyBool("mute"));
@@ -48,56 +47,28 @@ public sealed class MpvAdvancedFeaturesTests
     }
 
     [Fact]
-    public async Task ChildAndWeakClients_ShareCoreAndEnforceSingleRenderContext()
+    public async Task IndependentClientsSharePlayerStateAndHaveDistinctEventQueues()
     {
-        using (var uninitialized = new MpvClient(new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Manual }))
-        {
-            Assert.Throws<InvalidOperationException>(() => uninitialized.CreateClient("child"));
-            Assert.Throws<InvalidOperationException>(() => uninitialized.CreateWeakClient("weak"));
-        }
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient writer = player.CreateClient("writer");
+        await using MpvClient observer = player.CreateClient("inspector");
+        Assert.StartsWith("writer", writer.ClientName, StringComparison.Ordinal);
+        Assert.StartsWith("inspector", observer.ClientName, StringComparison.Ordinal);
+        Assert.NotEqual(writer.ClientId, observer.ClientId);
 
-        await using MpvClient parent = MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
-            c =>
-            {
-                c.SetOption("vo", "libmpv");
-                c.SetOption("ao", "null");
-            });
-
-        Assert.False(parent.IsWeakClient);
-
-        await using MpvClient strongChild = parent.CreateClient("inspector");
-        await using MpvClient weakChild = parent.CreateWeakClient("watcher");
-
-        Assert.True(strongChild.IsInitialized);
-        Assert.False(strongChild.IsWeakClient);
-        Assert.StartsWith("inspector", strongChild.ClientName, StringComparison.Ordinal);
-        Assert.NotEqual(parent.ClientId, strongChild.ClientId);
-
-        Assert.True(weakChild.IsInitialized);
-        Assert.True(weakChild.IsWeakClient);
-        Assert.StartsWith("watcher", weakChild.ClientName, StringComparison.Ordinal);
-
-        // Shared core: property changed on parent is observed independently on child
         var childObservedVolume = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using IDisposable childSub = weakChild.ObservePropertyDouble("volume", change =>
+        using IDisposable childSub = observer.ObservePropertyDouble("volume", change =>
         {
             if (change.HasValue && Math.Abs(change.Value - 58.0) < 0.001)
                 childObservedVolume.TrySetResult(change.Value);
         });
 
-        await parent.SetPropertyAsync("volume", 58.0).WaitAsync(TimeSpan.FromSeconds(5));
+        await writer.SetPropertyAsync("volume", 58.0).WaitAsync(TimeSpan.FromSeconds(5));
         double observed = await childObservedVolume.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(58.0, observed, precision: 3);
 
-        // Single render context per core across parent and child
-        using (MpvSoftwareRenderContext render = parent.CreateSoftwareRenderContext())
-        {
-            Assert.Throws<InvalidOperationException>(() => strongChild.CreateSoftwareRenderContext());
-        }
-
-        using MpvSoftwareRenderContext childRender = strongChild.CreateSoftwareRenderContext();
-        Assert.False(childRender.IsDisposed);
+        await writer.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(58.0, observer.GetPropertyDouble("volume"), precision: 3);
     }
 
     [Fact]
@@ -107,13 +78,8 @@ public sealed class MpvAdvancedFeaturesTests
         var fileLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unhandledEx = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await using MpvClient client = MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-            });
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient();
 
         client.FileLoaded += (_, _) => fileLoaded.TrySetResult();
         client.UnhandledEventException += (_, e) => unhandledEx.TrySetResult(e.Exception);
@@ -165,18 +131,13 @@ public sealed class MpvAdvancedFeaturesTests
     {
         byte[] wavBytes = CreateSilentWav(sampleRate: 8000, durationMilliseconds: 250);
 
-        await using MpvClient client = MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-                c.SetOption("pause", true);
-            });
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient();
+        client.SetProperty("pause", true);
 
         // 1. Register MemoryStream-backed protocol
         string? openedUri = null;
-        client.RegisterStreamProtocol("memwav", uri =>
+        player.RegisterStreamProtocol("memwav", uri =>
         {
             openedUri = uri;
             return uri.EndsWith("valid.wav", StringComparison.Ordinal)
@@ -186,7 +147,7 @@ public sealed class MpvAdvancedFeaturesTests
 
         // Duplicate protocol name must fail with InvalidParameter
         MpvException dupEx = Assert.Throws<MpvException>(() =>
-            client.RegisterStreamProtocol("memwav", _ => null));
+            player.RegisterStreamProtocol("memwav", _ => null));
         Assert.Equal(MpvError.InvalidParameter, dupEx.ErrorCode);
 
         // Missing stream returns LoadingFailed -> EndFile with Error
@@ -218,7 +179,7 @@ public sealed class MpvAdvancedFeaturesTests
         var customLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         TrackingCustomStream? trackingStream = null;
 
-        client.RegisterCustomStreamProtocol("customwav", _ =>
+        player.RegisterCustomStreamProtocol("customwav", _ =>
         {
             trackingStream = new TrackingCustomStream(wavBytes, () => customStreamClosed.TrySetResult());
             return trackingStream;
@@ -239,13 +200,8 @@ public sealed class MpvAdvancedFeaturesTests
     [Fact]
     public async Task RequestEvent_RejectsDisablingInternalReservedEventsAndKeepsHooksWorking()
     {
-        await using MpvClient client = MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-            });
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient();
 
         MpvEventId[] reserved =
         [
@@ -274,18 +230,13 @@ public sealed class MpvAdvancedFeaturesTests
     [Fact]
     public async Task StreamProtocol_FailedOpenDoesNotLeakActiveStreamsAndHonorsLeaveOpen()
     {
-        await using MpvClient client = MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-            });
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient();
 
         int initialActive = MpvStreamCallbackBridge.ActiveStreamCount;
         int customDisposeCount = 0;
 
-        client.RegisterCustomStreamProtocol("brokenproto", uri =>
+        player.RegisterCustomStreamProtocol("brokenproto", uri =>
         {
             return new ThrowingProbeCustomStream(
                 throwOnCanSeek: uri.EndsWith("seek", StringComparison.Ordinal),
@@ -295,8 +246,8 @@ public sealed class MpvAdvancedFeaturesTests
         var nonReadableOwned = new NonReadableTrackingStream();
         var nonReadableBorrowed = new NonReadableTrackingStream();
 
-        client.RegisterStreamProtocol("unreadableowned", _ => nonReadableOwned, leaveOpen: false);
-        client.RegisterStreamProtocol("unreadableborrowed", _ => nonReadableBorrowed, leaveOpen: true);
+        player.RegisterStreamProtocol("unreadableowned", _ => nonReadableOwned, leaveOpen: false);
+        player.RegisterStreamProtocol("unreadableborrowed", _ => nonReadableBorrowed, leaveOpen: true);
 
         async Task ExpectLoadErrorAsync(string uri)
         {
@@ -335,13 +286,8 @@ public sealed class MpvAdvancedFeaturesTests
     [InlineData(true)]
     public async Task StreamProtocol_CancelableStreamUnblocksBlockingReadOnStopAndRespectsLeaveOpen(bool leaveOpen)
     {
-        await using MpvClient client = MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-            });
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient();
 
         var readBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var readExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -350,7 +296,7 @@ public sealed class MpvAdvancedFeaturesTests
 
         client.EndFile += (_, e) => endFileTcs.TrySetResult(e);
 
-        client.RegisterStreamProtocol(
+        player.RegisterStreamProtocol(
             "blockingproto",
             (_, ct) =>
             {
@@ -367,20 +313,37 @@ public sealed class MpvAdvancedFeaturesTests
         await readExited.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await endFileTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // Wait briefly for close_fn to finish after EndFile
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        if (!leaveOpen)
-        {
-            while (openedStream!.DisposeCount == 0 && DateTime.UtcNow < deadline)
-                await Task.Delay(10);
-            Assert.Equal(1, openedStream.DisposeCount);
-        }
-        else
-        {
-            await Task.Delay(50);
-            Assert.Equal(0, openedStream!.DisposeCount);
+        await player.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(leaveOpen ? 0 : 1, openedStream!.DisposeCount);
+        if (leaveOpen)
             openedStream.Dispose();
-        }
+    }
+
+    [Fact]
+    public async Task ProtocolSurvivesLastClientClosingAndPlayerClosureInterruptsAnOpenStream()
+    {
+        await using MpvPlayer player = TestPlayer.Create();
+        using var first = player.CreateClient("first");
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken token = default;
+        BlockingCancelableStream? stream = null;
+        player.RegisterStreamProtocol("ownedstream", (_, ct) =>
+        {
+            token = ct;
+            return stream = new BlockingCancelableStream(ct, () => reading.SetResult(), () => readExited.TrySetResult());
+        });
+
+        await first.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        using var second = player.CreateClient("second");
+        await second.CommandAsync("loadfile", "ownedstream://media").WaitAsync(TimeSpan.FromSeconds(5));
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await player.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(second.IsDisposed);
+        Assert.True(token.IsCancellationRequested);
+        Assert.True(readExited.Task.IsCompletedSuccessfully);
+        Assert.Equal(1, stream!.DisposeCount);
     }
 
     private sealed class ReportedCountStream(int reported) : MemoryStream

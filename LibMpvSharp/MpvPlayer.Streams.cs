@@ -3,8 +3,12 @@ using LibMpv.Interop;
 
 namespace LibMpvSharp;
 
-public sealed unsafe partial class MpvClient
+public sealed unsafe partial class MpvPlayer
 {
+    // The player owns each factory. A native callback cookie must not root the player
+    // through a factory that captures it.
+    private Dictionary<GCHandle, Func<string, IMpvCustomStream?>>? _streamRegistrations;
+
     /// <summary>
     /// Registers a read-only custom protocol backed by a standard <see cref="Stream"/>.
     /// Intended for streams whose synchronous <see cref="Stream.Read(Span{byte})"/> returns promptly
@@ -34,33 +38,49 @@ public sealed unsafe partial class MpvClient
         RegisterManagedStreamProtocolCore(protocol, openStream, createCts: true, leaveOpen);
     }
 
+    /// <summary>Registers a stream factory for the lifetime of this player.</summary>
+    /// <remarks>libmpv invokes the factory and stream callbacks on its own threads.
+    /// Calling back into the same player or waiting for it to close from those callbacks can deadlock.</remarks>
     public void RegisterCustomStreamProtocol(string protocol, Func<string, IMpvCustomStream?> openStream)
     {
         ArgumentException.ThrowIfNullOrEmpty(protocol);
         ArgumentNullException.ThrowIfNull(openStream);
 
-        using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         using var protocolBuf = new MpvMarshaling.Utf8CString(protocol, stackalloc byte[64]);
-        var registration = new MpvStreamCallbackBridge.ProtocolRegistration(openStream);
-        GCHandle regHandle = GCHandle.Alloc(registration, GCHandleType.Normal);
-
-        int rc;
-        fixed (byte* protocolPtr = protocolBuf.Span)
+        lock (_lifecycleLock)
         {
-            rc = NativeMethods.mpv_stream_cb_add_ro(
-                lease.Pointer,
-                (sbyte*)protocolPtr,
-                (void*)GCHandle.ToIntPtr(regHandle),
-                &MpvStreamCallbackBridge.OnNativeOpen);
+            ThrowIfDisposed();
+            var registrations = _streamRegistrations ??= [];
+            GCHandle factory = GCHandle.Alloc(openStream, GCHandleType.WeakTrackResurrection);
+            try
+            {
+                registrations.Add(factory, openStream);
+                fixed (byte* protocolPtr = protocolBuf.Span)
+                {
+                    int rc = NativeMethods.mpv_stream_cb_add_ro(
+                        (mpv_handle*)_handle.DangerousGetHandle(), (sbyte*)protocolPtr,
+                        (void*)GCHandle.ToIntPtr(factory), &MpvStreamCallbackBridge.OnNativeOpen);
+                    if (rc < 0)
+                        throw MpvException.FromErrorCode(rc, $"RegisterStreamProtocol('{protocol}')");
+                }
+            }
+            catch
+            {
+                registrations.Remove(factory);
+                factory.Free();
+                throw;
+            }
         }
+    }
 
-        if (rc < 0)
-        {
-            regHandle.Free();
-            throw MpvException.FromErrorCode(rc, $"RegisterStreamProtocol('{protocol}')");
-        }
+    private void ReleaseStreamRegistrations()
+    {
+        if (_streamRegistrations is null)
+            return;
 
-        _coreTracker.TrackCoreLifetimeHandle(regHandle);
+        foreach (GCHandle factory in _streamRegistrations.Keys)
+            factory.Free();
+        _streamRegistrations = null;
     }
 
     private void RegisterManagedStreamProtocolCore(

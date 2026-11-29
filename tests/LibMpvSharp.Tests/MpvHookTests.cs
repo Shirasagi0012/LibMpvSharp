@@ -7,7 +7,8 @@ public sealed class MpvHookTests
     [Fact]
     public async Task AsyncHooks_ReportHandlerFailuresAndAlwaysContinue()
     {
-        await using MpvClient client = CreateClient();
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient();
         var failures = new ConcurrentQueue<Exception>();
         var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var invoked = new TaskCompletionSource<MpvHookContext>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,7 +55,8 @@ public sealed class MpvHookTests
     [Fact]
     public async Task AsyncHook_DoesNotReportAnIncompleteTaskFailureInlineWithItsProducer()
     {
-        await using MpvClient client = CreateClient();
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient();
         var producerLock = new object();
         var pending = new TaskCompletionSource();
         var hookDispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -90,13 +92,8 @@ public sealed class MpvHookTests
     [Fact]
     public void AddHook_RejectsAnEmbeddedNull()
     {
-        using var client = new MpvClient();
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient();
         Assert.Throws<ArgumentException>(() => client.AddHook("on_load\0suffix", _ => { }));
     }
-
-    private static MpvClient CreateClient() => MpvClient.CreateAndInitialize(configure: c =>
-    {
-        c.SetOption("vo", "null");
-        c.SetOption("ao", "null");
-    });
 }
