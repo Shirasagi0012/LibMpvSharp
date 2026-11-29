@@ -242,6 +242,10 @@ public sealed class MpvNode : IEquatable<MpvNode>
 
     public override bool Equals(object? obj) => obj is MpvNode other && Equals(other);
 
+    public static bool operator ==(MpvNode? left, MpvNode? right) => Equals(left, right);
+
+    public static bool operator !=(MpvNode? left, MpvNode? right) => !(left == right);
+
     public override int GetHashCode()
     {
         return Kind switch

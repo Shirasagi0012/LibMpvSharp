@@ -62,7 +62,20 @@ public sealed class MpvNodeTests
         });
 
         Assert.Equal(map1, map2);
+        Assert.True(map1 == map2);
+        Assert.False(map1 != map2);
+        Assert.True(map1 != MpvNode.FromMap(sourceDict));
         Assert.Equal(map1.GetHashCode(), map2.GetHashCode());
+    }
+
+    [Fact]
+    public void EqualityOperatorsHandleNullOnEitherSide()
+    {
+        MpvNode? left = null;
+        MpvNode? right = null;
+        Assert.True(left == right);
+        Assert.True(MpvNode.None != right);
+        Assert.True(left != MpvNode.None);
     }
 
     [Fact]
