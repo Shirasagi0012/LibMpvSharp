@@ -38,7 +38,7 @@ internal sealed class SoftwarePresenter(MpvVideoView view, MpvPlayer player) : I
             try
             {
                 _context.Render(new(width, height, _bitmap.BackBufferStride, MpvSoftwarePixelFormat.Bgr0, _bitmap.BackBuffer),
-                    new() { DisableTargetTimeBlocking = true });
+                    disableTargetTimeBlocking: true);
                 _bitmap.AddDirtyRect(new Int32Rect(0, 0, width, height));
             }
             finally { _bitmap.Unlock(); }

@@ -38,6 +38,8 @@ The rendering host must dispose the active render context before closing the pla
 
 Render workers that previously used `SetUpdateCallback(() => wake.Set())` can pass the event directly to `SetUpdateSignal(wake)`. UI hosts can use `SetUpdateCallback(dispatcher, redraw)` and observe its task alongside playback. Registration takes effect immediately. The task completes when the registration is replaced, cleared with `SetUpdateSignal(null)`, or disposed with the context. It faults if dispatch or the callback fails. With `AdvancedControl` enabled, register promptly and call `Update()` on the render thread after every wake, including while paused. That thread must stay independent of synchronous calls into the playback core.
 
+OpenGL and D3D11 contexts accept `MpvGpuRenderFrameOptions` for vertical flipping, color depth and target-time blocking. Both provide `SetIccProfile` for use with mpv's `icc-profile-auto` option. Software render calls take an optional `disableTargetTimeBlocking` argument. To inspect the next frame on any backend, call `GetNextFrameInfo()` and check the result's `HasFrame` property before using its timing information.
+
 In Avalonia and WPF, bind the view's `Player` property. Avalonia hosts can await `view.DetachAsync()` while the UI dispatcher is running to release the view's rendering resources before handing the player to another view or disposing it. When an Avalonia view unbinds a player with video enabled, it switches the player to mpv's `null` video output and restores the selected track. Playback can continue without a visible video surface. Inside a client event handler, use `DisposeAsync` and yield back to the event pump so it can finish the current callback.
 
 ## Build and Run

@@ -42,10 +42,12 @@ public readonly record struct MpvRenderFrameInfo(
     public bool ShouldBlockVsync => (Flags & MpvRenderFrameInfoFlags.BlockVsync) != 0;
 }
 
-public readonly record struct MpvRenderFrameOptions
+/// <summary>Per-frame output settings for the OpenGL and Direct3D 11 renderers.</summary>
+public readonly record struct MpvGpuRenderFrameOptions
 {
     public bool FlipY { get; init; }
 
+    /// <summary>Bits per color channel. Leave at zero to use the backend's default.</summary>
     public int Depth { get; init; }
 
     public bool DisableTargetTimeBlocking { get; init; }
