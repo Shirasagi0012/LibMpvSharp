@@ -85,7 +85,7 @@ public sealed unsafe partial class MpvClient
         CancellationToken cancellationToken,
         string operation)
     {
-        ThrowIfCannotStartAsyncRequest();
+        ThrowIfTerminated();
 
         if (cancellationToken.IsCancellationRequested)
         {
@@ -104,7 +104,7 @@ public sealed unsafe partial class MpvClient
     public Task<MpvNode> CommandNodeAsync(MpvNode args, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(args);
-        ThrowIfCannotStartAsyncRequest();
+        ThrowIfTerminated();
 
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<MpvNode>(cancellationToken);

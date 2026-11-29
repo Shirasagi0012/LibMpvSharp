@@ -367,7 +367,7 @@ public sealed unsafe partial class MpvClient
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        ThrowIfCannotStartAsyncRequest();
+        ThrowIfTerminated();
 
         if (cancellationToken.IsCancellationRequested)
         {
@@ -393,7 +393,7 @@ public sealed unsafe partial class MpvClient
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        ThrowIfCannotStartAsyncRequest();
+        ThrowIfTerminated();
 
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
@@ -416,13 +416,11 @@ public sealed unsafe partial class MpvClient
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[256]);
-        ulong id = NextUserData();
-        var subscription = new MpvPropertySubscription(this, id);
-        if (!TryRegisterPropertyObserver(id, observer))
-            throw new ObjectDisposedException(nameof(MpvClient));
+        ulong id = Register(_propertyObservers, observer);
 
         try
         {
+            var subscription = new MpvPropertySubscription(this, id);
             int rc;
             fixed (byte* namePtr = nameBuf.Span)
                 rc = NativeMethods.mpv_observe_property(lease.Pointer, id, (sbyte*)namePtr, format);

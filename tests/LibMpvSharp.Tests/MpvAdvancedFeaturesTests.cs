@@ -282,9 +282,11 @@ public sealed class MpvAdvancedFeaturesTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task StreamProtocol_CancelableStreamUnblocksBlockingReadOnStopAndRespectsLeaveOpen(bool leaveOpen)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StreamProtocol_CancelableStreamUnblocksBlockingReadOnStopAndRespectsLeaveOpen(bool leaveOpen, bool throwOnCancel)
     {
         await using MpvPlayer player = TestPlayer.Create();
         await using MpvClient client = player.CreateClient();
@@ -293,6 +295,7 @@ public sealed class MpvAdvancedFeaturesTests
         var readExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var endFileTcs = new TaskCompletionSource<MpvEndFileEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         BlockingCancelableStream? openedStream = null;
+        int cancelCallbacks = 0;
 
         client.EndFile += (_, e) => endFileTcs.TrySetResult(e);
 
@@ -300,6 +303,12 @@ public sealed class MpvAdvancedFeaturesTests
             "blockingproto",
             (_, ct) =>
             {
+                ct.Register(() =>
+                {
+                    Interlocked.Increment(ref cancelCallbacks);
+                    if (throwOnCancel)
+                        throw new InvalidOperationException("Failed cancellation callback.");
+                });
                 openedStream = new BlockingCancelableStream(ct, () => readBlocked.TrySetResult(), () => readExited.TrySetResult());
                 return openedStream;
             },
@@ -314,6 +323,7 @@ public sealed class MpvAdvancedFeaturesTests
         await endFileTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         await player.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, cancelCallbacks);
         Assert.Equal(leaveOpen ? 0 : 1, openedStream!.DisposeCount);
         if (leaveOpen)
             openedStream.Dispose();
@@ -402,7 +412,8 @@ public sealed class MpvAdvancedFeaturesTests
         public override int Read(Span<byte> buffer)
         {
             onReadBlocked();
-            ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+            if (!ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("libmpv did not cancel the read.");
             onReadExited();
             return 0;
         }

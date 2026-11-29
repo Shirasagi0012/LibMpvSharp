@@ -57,6 +57,8 @@ internal interface IMpvRawEventSink
 {
     unsafe void OnEvent(mpv_event* rawEvent);
     void OnUnhandledException(Exception exception);
+    // Called on the posting thread, possibly inside a native wakeup. Only publish the cause here.
+    void RecordPumpFault(Exception exception) { }
     void OnPumpFaulted(Exception exception);
 }
 

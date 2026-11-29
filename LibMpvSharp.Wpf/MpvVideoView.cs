@@ -221,6 +221,12 @@ public sealed class MpvVideoView : FrameworkElement
         _presenter.Attach();
     }
 
+    internal async Task ObserveUpdates(IVideoPresenter presenter, Task registration)
+    {
+        try { await registration.ConfigureAwait(false); }
+        catch (Exception error) { PresenterFailed(presenter, error); }
+    }
+
     internal void PresenterFailed(IVideoPresenter presenter, Exception error, bool deviceLost = false)
     {
         Dispatcher.BeginInvoke(() =>

@@ -6,6 +6,8 @@ namespace LibMpvSharp;
 
 internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
 {
+    private const int EventsPerBatch = 64;
+
     private enum PumpState
     {
         Created = 0,
@@ -163,7 +165,7 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
         {
             Exception fault = postException ?? new InvalidOperationException(
                 "The event dispatcher rejected posting the drain callback.");
-            FaultPumpFromWakeup(fault, reportUnhandledException: postException is not null);
+            FaultPumpFromWakeup(fault);
         }
     }
 
@@ -178,68 +180,35 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
             return;
         }
 
-        bool ownsDrainingState = true;
+        int processed = 0;
         try
         {
-            do
+            while (processed < EventsPerBatch && CurrentState != PumpState.Stopped)
             {
-                DrainUntilEmpty(lease.Pointer);
+                mpv_event* rawEvent = NativeMethods.mpv_wait_event(lease.Pointer, timeout: 0);
+                if (rawEvent->event_id == mpv_event_id.MPV_EVENT_NONE)
+                    break;
+
+                processed++;
+                DispatchEvent(rawEvent);
             }
-            while (ShouldContinueDraining(ref ownsDrainingState));
         }
         finally
         {
             lease.Dispose();
-
-            if (ownsDrainingState)
-                ReleaseDrainingToIdle();
+            FinishBatch(processed == EventsPerBatch);
         }
     }
 
-    private void DrainUntilEmpty(mpv_handle* handle)
+    private void FinishBatch(bool reachedBudget)
     {
-        while (CurrentState != PumpState.Stopped)
-        {
-            mpv_event* rawEvent = NativeMethods.mpv_wait_event(handle, timeout: 0);
-            if (rawEvent->event_id == mpv_event_id.MPV_EVENT_NONE)
-                return;
+        // libmpv can coalesce wakeups. A full batch may leave unread events without another signal.
+        if (!reachedBudget && TryTransition(PumpState.Draining, PumpState.Idle))
+            return;
 
-            DispatchEvent(rawEvent);
-        }
-    }
-
-    private bool ShouldContinueDraining(ref bool ownsDrainingState)
-    {
-        if (CurrentState == PumpState.Stopped)
-        {
-            ownsDrainingState = false;
-            return false;
-        }
-
-        if (TryTransition(from: PumpState.Draining, to: PumpState.Idle))
-        {
-            ownsDrainingState = false;
-            return false;
-        }
-
-        if (TryTransition(from: PumpState.DrainingWithPendingWakeup, to: PumpState.Draining))
-            return true;
-
-        ownsDrainingState = false;
-        return false;
-    }
-
-    private void ReleaseDrainingToIdle()
-    {
-        while (true)
-        {
-            PumpState state = CurrentState;
-            if (state is not (PumpState.Draining or PumpState.DrainingWithPendingWakeup))
-                return;
-
-            if (TryTransition(from: state, to: PumpState.Idle))
-                return;
-        }
+        if (TryTransition(PumpState.Draining, PumpState.Scheduled) ||
+            TryTransition(PumpState.DrainingWithPendingWakeup, PumpState.Scheduled))
+            PostDrain();
     }
 
     private void DispatchEvent(mpv_event* rawEvent)
@@ -254,16 +223,17 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
         }
     }
 
-    private void FaultPumpFromWakeup(Exception fault, bool reportUnhandledException)
+    private void FaultPumpFromWakeup(Exception fault)
     {
         if (ExchangeState(PumpState.Stopped) == PumpState.Stopped)
             return;
 
         try
         {
+            _sink.RecordPumpFault(fault);
             ThreadPool.UnsafeQueueUserWorkItem(
-                static state => state.Pump.CompleteFaultAsync(state.Fault, state.ReportUnhandled),
-                (Pump: this, Fault: fault, ReportUnhandled: reportUnhandledException),
+                static state => state.Pump.CompleteFaultAsync(state.Fault),
+                (Pump: this, Fault: fault),
                 preferLocal: false);
         }
         catch
@@ -271,7 +241,7 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
         }
     }
 
-    private void CompleteFaultAsync(Exception fault, bool reportUnhandled)
+    private void CompleteFaultAsync(Exception fault)
     {
         try
         {
@@ -281,9 +251,6 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
         {
         }
 
-        if (reportUnhandled)
-            ReportUnhandledException(fault);
-
         try
         {
             _sink.OnPumpFaulted(fault);
@@ -291,6 +258,8 @@ internal sealed unsafe class WakeupMpvEventPump : IMpvEventPump
         catch
         {
         }
+
+        ReportUnhandledException(fault);
     }
 
     private void ReportUnhandledException(Exception exception)

@@ -20,15 +20,17 @@ public sealed partial class MpvClient
     {
         lock (_requestLock)
         {
-            _requestsClosed = true;
-            _closeTask ??= Task.Run(CloseCoreAsync);
+            if (_closeTask is null)
+            {
+                TerminateRequests(new ObjectDisposedException(nameof(MpvClient)));
+                _closeTask = Task.Run(CloseCoreAsync);
+            }
             return new ValueTask(_closeTask);
         }
     }
 
     private async Task CloseCoreAsync()
     {
-        FailAllPendingRequests(new ObjectDisposedException(nameof(MpvClient)));
         try
         {
             _pump.Dispose();

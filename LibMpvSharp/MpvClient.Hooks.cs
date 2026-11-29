@@ -38,10 +38,7 @@ public sealed unsafe partial class MpvClient
 
         using SafeMpvHandle.Lease lease = AcquireActiveHandle();
         using var nameBuf = new MpvMarshaling.Utf8CString(name, stackalloc byte[128]);
-        ulong id = NextUserData();
-
-        if (!TryRegisterHookHandler(id, handler))
-            throw new ObjectDisposedException(nameof(MpvClient));
+        ulong id = Register(_hookHandlers, handler);
 
         try
         {
@@ -56,17 +53,6 @@ public sealed unsafe partial class MpvClient
         {
             _hookHandlers.TryRemove(id, out _);
             throw;
-        }
-    }
-
-    private bool TryRegisterHookHandler(ulong id, IMpvHookHandler handler)
-    {
-        lock (_requestLock)
-        {
-            if (_requestsClosed)
-                return false;
-
-            return _hookHandlers.TryAdd(id, handler);
         }
     }
 

@@ -338,6 +338,7 @@ public sealed class MpvClientTests
         var clientMessageTcs = new TaskCompletionSource<MpvClientMessageEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         var logMessageTcs = new TaskCompletionSource<MpvLogMessageEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         var shutdownTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rawShutdownTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unhandledTcs = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         var rawEvents = new ConcurrentQueue<MpvEventId>();
 
@@ -356,7 +357,12 @@ public sealed class MpvClientTests
             clientMessageTcs.TrySetResult(e);
         };
         client.UnhandledEventException += (_, e) => unhandledTcs.TrySetResult(e.Exception);
-        client.EventReceived += (_, e) => rawEvents.Enqueue(e.EventId);
+        client.EventReceived += (_, e) =>
+        {
+            rawEvents.Enqueue(e.EventId);
+            if (e.EventId == MpvEventId.Shutdown)
+                rawShutdownTcs.TrySetResult();
+        };
         client.Shutdown += (_, _) => shutdownTcs.TrySetResult();
         client.RequestLogMessages(MpvLogLevel.Debug);
 
@@ -375,7 +381,8 @@ public sealed class MpvClientTests
 
         // Trigger Shutdown via quit command
         await client.CommandAsync("quit").WaitAsync(TimeSpan.FromSeconds(5));
-        await shutdownTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await rawShutdownTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(shutdownTcs.Task.IsCompleted);
 
         Assert.Contains(MpvEventId.ClientMessage, rawEvents);
         Assert.Contains(MpvEventId.Shutdown, rawEvents);
@@ -396,7 +403,7 @@ public sealed class MpvClientTests
     [InlineData(true)]
     public async Task WakeupPump_DispatcherRejectOrThrow_FaultsPendingAndSubsequentAsyncRequests(bool throwOnPost)
     {
-        var dispatcher = new ControllableFailingDispatcher();
+        var dispatcher = new QueuedTestDispatcher(throwOnPost);
         var unhandledReceived = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using MpvPlayer player = TestPlayer.Create();
@@ -407,45 +414,16 @@ public sealed class MpvClientTests
         });
         client.UnhandledEventException += (_, e) => unhandledReceived.TrySetResult(e.Exception);
 
-        // Initial sanity check while dispatcher is healthy
-        Assert.True(await client.GetPropertyDoubleAsync("volume").WaitAsync(TimeSpan.FromSeconds(5)) >= 0);
-
-        // Simulate dispatcher shutdown (returns false) or failure (throws)
-        dispatcher.FailMode = throwOnPost ? ControllableFailingDispatcher.Mode.Throw : ControllableFailingDispatcher.Mode.ReturnFalse;
-
+        Task<double> healthy = client.GetPropertyDoubleAsync("volume");
+        await dispatcher.RunUntilAsync(healthy);
+        Assert.True(await healthy >= 0);
+        dispatcher.RejectFurtherPosts();
         Task<double> pending = client.GetPropertyDoubleAsync("volume");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
-
-        if (throwOnPost)
-        {
-            Exception reported = await unhandledReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.IsType<InvalidOperationException>(reported);
-        }
-
-        // Subsequent async requests must fail immediately instead of hanging
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetPropertyDoubleAsync("volume"));
-    }
-
-    private sealed class ControllableFailingDispatcher : IMpvEventDispatcher
-    {
-        public enum Mode { Healthy, ReturnFalse, Throw }
-
-        private int _mode = (int)Mode.Healthy;
-
-        public Mode FailMode
-        {
-            get => (Mode)Volatile.Read(ref _mode);
-            set => Volatile.Write(ref _mode, (int)value);
-        }
-
-        public bool TryPost(Action callback) =>
-            FailMode switch
-            {
-                Mode.Healthy => ThreadPoolMpvEventDispatcher.Shared.TryPost(callback),
-                Mode.ReturnFalse => false,
-                Mode.Throw => throw new InvalidOperationException("dispatcher failed"),
-                _ => false,
-            };
+        var failed = await Assert.ThrowsAsync<InvalidOperationException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Exception reported = await unhandledReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Same(reported, failed.InnerException);
+        var later = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetPropertyDoubleAsync("volume").WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Same(reported, later.InnerException);
     }
 
     private static void DrainUntil(Func<bool> condition, MpvClient client)

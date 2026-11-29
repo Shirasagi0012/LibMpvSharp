@@ -72,6 +72,7 @@ public sealed class MpvOpenGlInitOptions
 
     public MpvVideoRenderer Renderer { get; init; } = MpvVideoRenderer.Auto;
 
+    /// <inheritdoc cref="MpvRenderContext.AdvancedControl"/>
     public bool AdvancedControl { get; init; }
 
     public nint X11Display { get; init; }
@@ -99,6 +100,7 @@ public sealed class MpvD3d11InitOptions
 
     public MpvVideoRenderer Renderer { get; init; } = MpvVideoRenderer.Auto;
 
+    /// <inheritdoc cref="MpvRenderContext.AdvancedControl"/>
     public bool AdvancedControl { get; init; }
 }
 
@@ -106,6 +108,7 @@ public readonly record struct MpvD3d11RenderTarget(nint Texture);
 
 public sealed class MpvSoftwareInitOptions
 {
+    /// <inheritdoc cref="MpvRenderContext.AdvancedControl"/>
     public bool AdvancedControl { get; init; }
 }
 

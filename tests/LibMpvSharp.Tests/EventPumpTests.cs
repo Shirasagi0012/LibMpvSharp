@@ -6,6 +6,45 @@ namespace LibMpvSharp.Tests;
 public sealed class EventPumpTests
 {
     [Fact]
+    public void WakeupPump_YieldsToQueuedWorkAndDeliversTheEntireBurstInOrder()
+    {
+        var dispatcher = new SignalingDispatcher();
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventDispatcher = dispatcher });
+        var received = new List<string>();
+        client.ClientMessage += (_, message) => received.Add(message.Arguments[0]);
+
+        string[] messages = Enumerable.Range(0, 256).Select(i => i.ToString()).ToArray();
+        foreach (string message in messages)
+            client.Command("script-message-to", client.ClientName, message);
+
+        int countAtYield = -1;
+        dispatcher.TryPost(() => countAtYield = received.Count);
+        Assert.True(dispatcher.WaitAndRunOne(TimeSpan.FromSeconds(5)));
+        Assert.True(dispatcher.WaitAndRunOne(TimeSpan.FromSeconds(5)));
+        Assert.InRange(countAtYield, 1, messages.Length - 1);
+
+        while (received.Count < messages.Length)
+            Assert.True(dispatcher.WaitAndRunOne(TimeSpan.FromSeconds(5)));
+        Assert.Equal(messages, received);
+    }
+
+    [Fact]
+    public async Task WakeupPump_RejectingTheNextBatchFailsPendingRequests()
+    {
+        var dispatcher = new SignalingDispatcher();
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventDispatcher = dispatcher });
+        for (int i = 0; i < 256; i++)
+            client.Command("script-message-to", client.ClientName, "burst");
+
+        Task<double> pending = client.GetPropertyDoubleAsync("volume");
+        dispatcher.RejectPosts = true;
+        Assert.True(dispatcher.WaitAndRunOne(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task WakeupPump_WithThreadPoolDispatcher_DeliversObservedPropertyAndAsyncReply()
     {
         using var handle = CreateInitializedHandle();
@@ -328,9 +367,13 @@ public sealed class EventPumpTests
     {
         private readonly ConcurrentQueue<Action> _queue = new();
         private readonly SemaphoreSlim _signal = new(0);
+        public bool RejectPosts { get; set; }
 
         public bool TryPost(Action callback)
         {
+            if (RejectPosts)
+                return false;
+
             _queue.Enqueue(callback);
             _signal.Release();
             return true;
