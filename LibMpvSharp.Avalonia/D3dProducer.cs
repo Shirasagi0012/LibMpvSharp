@@ -18,7 +18,7 @@ internal sealed class D3dProducer : FrameProducer
     private readonly string _handleType;
     public override MpvRenderContext Context => _context;
 
-    public D3dProducer(MpvClient client, byte[]? luid, string handleType, MpvVideoRenderer renderer)
+    public D3dProducer(MpvPlayer player, byte[]? luid, string handleType, MpvVideoRenderer renderer)
     {
         if (luid?.Length != 8) throw new PlatformNotSupportedException("The compositor did not supply a DXGI adapter LUID.");
         _handleType = handleType;
@@ -32,7 +32,7 @@ internal sealed class D3dProducer : FrameProducer
         {
             using var multithread = _device.QueryInterface<ID3D11Multithread>();
             multithread.SetMultithreadProtected(true);
-            _context = client.CreateD3d11RenderContext(new(_device.NativePointer) { Renderer = renderer });
+            _context = player.CreateD3d11RenderContext(new(_device.NativePointer) { Renderer = renderer });
         }
         catch { _device.Dispose(); throw; }
     }

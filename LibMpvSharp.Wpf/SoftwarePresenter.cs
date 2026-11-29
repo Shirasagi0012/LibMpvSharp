@@ -5,7 +5,7 @@ using System.Windows.Media.Imaging;
 
 namespace LibMpvSharp.Wpf;
 
-internal sealed class SoftwarePresenter(MpvVideoView view, MpvClient client) : IVideoPresenter
+internal sealed class SoftwarePresenter(MpvVideoView view, MpvPlayer player) : IVideoPresenter
 {
     private readonly Image _image = new() { Stretch = Stretch.Fill };
     private MpvSoftwareRenderContext? _context;
@@ -15,7 +15,7 @@ internal sealed class SoftwarePresenter(MpvVideoView view, MpvClient client) : I
 
     public void Attach()
     {
-        _context = client.CreateSoftwareRenderContext();
+        _context = player.CreateSoftwareRenderContext();
         _context.SetUpdateCallback(new RenderDispatcher(view.Dispatcher), Redraw);
     }
 

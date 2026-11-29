@@ -56,7 +56,7 @@ internal sealed class NativePresenter(MpvVideoView view, MpvClient client, strin
         Client.EndFile -= OnEndFile;
         try
         {
-            if (_configured && Client.IsInitialized)
+            if (_configured && !Client.IsDisposed)
                 await Task.Run(() =>
                 {
                     Client.SetProperty("vo", "libmpv");

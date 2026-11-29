@@ -10,20 +10,17 @@ public sealed class MpvRenderContextTests
         Assert.Throws<ArgumentNullException>(() => new MpvOpenGlInitOptions(null!));
         Assert.Throws<ArgumentException>(() => new MpvD3d11InitOptions(0));
 
-        using var uninitialized = new MpvClient(new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Manual });
-        Assert.Throws<InvalidOperationException>(() => uninitialized.CreateSoftwareRenderContext());
-
-        using MpvClient client = CreateLibMpvClient();
-
+        using MpvPlayer player = TestPlayer.Create("libmpv");
+        using MpvClient client = player.CreateClient();
         long tUs1 = client.GetTimeMicroseconds();
         long tNs1 = client.GetTimeNanoseconds();
         Assert.True(tUs1 > 0);
         Assert.True(tNs1 > 0);
 
-        using (MpvSoftwareRenderContext render = client.CreateSoftwareRenderContext())
+        using (MpvSoftwareRenderContext render = player.CreateSoftwareRenderContext())
         {
-            // Second concurrent render context on same client must be rejected
-            Assert.Throws<InvalidOperationException>(() => client.CreateSoftwareRenderContext());
+            // Second concurrent render context on the same player must be rejected
+            Assert.Throws<InvalidOperationException>(() => player.CreateSoftwareRenderContext());
 
             // Geometry and buffer guards
             var buffer = new byte[64 * 4 * 4];
@@ -44,30 +41,31 @@ public sealed class MpvRenderContextTests
         }
 
         // After disposing first context, creating a new render context succeeds
-        using MpvSoftwareRenderContext second = client.CreateSoftwareRenderContext();
+        using MpvSoftwareRenderContext second = player.CreateSoftwareRenderContext();
         Assert.False(second.IsDisposed);
     }
 
     [Fact]
     public void FailedOpenGlCreation_ReleasesSlotAndAllowsFallbackContext()
     {
-        using MpvClient client = CreateLibMpvClient();
+        using MpvPlayer player = TestPlayer.Create("libmpv");
 
         // Resolver returning 0 simulates missing OpenGL context -> libmpv returns Unsupported
         MpvException ex = Assert.Throws<MpvException>(() =>
-            client.CreateOpenGlRenderContext(new MpvOpenGlInitOptions(_ => 0)));
+            player.CreateOpenGlRenderContext(new MpvOpenGlInitOptions(_ => 0)));
         Assert.Equal(MpvError.Unsupported, ex.ErrorCode);
 
         // Slot and handle ref must have been released cleanly on failure
-        using MpvSoftwareRenderContext sw = client.CreateSoftwareRenderContext();
+        using MpvSoftwareRenderContext sw = player.CreateSoftwareRenderContext();
         Assert.False(sw.IsDisposed);
     }
 
     [Fact]
-    public void SoftwareRenderContext_SupportsUpdateCallbackCoalescingAndReverseDisposeOrder()
+    public async Task SoftwareRenderContextSurvivesClientDisposalAndPreventsPlayerClosure()
     {
-        MpvClient client = CreateLibMpvClient();
-        MpvSoftwareRenderContext render = client.CreateSoftwareRenderContext();
+        using MpvPlayer player = TestPlayer.Create("libmpv");
+        using MpvClient client = player.CreateClient();
+        using MpvSoftwareRenderContext render = player.CreateSoftwareRenderContext();
 
         // Direct update callback fires immediately on registration
         int directCalls = 0;
@@ -98,23 +96,65 @@ public sealed class MpvRenderContextTests
         render.SkipRender(disableTargetTimeBlocking: true);
         render.ReportSwap();
 
-        // Reverse dispose order (simulating ViewModel disposing MpvClient before View disposes MpvRenderContext)
         client.Dispose();
         Assert.True(client.IsDisposed);
         Assert.False(render.IsDisposed);
+        Assert.Throws<InvalidOperationException>(player.Dispose);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            player.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(player.IsDisposed);
+        _ = render.Update();
 
         render.Dispose();
         render.Dispose(); // idempotent
         Assert.True(render.IsDisposed);
         Assert.Throws<ObjectDisposedException>(() => render.Update());
+        await player.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(player.IsDisposed);
+    }
+
+    [Fact]
+    public async Task PendingRendererCreationPreventsCloseAndFailureReleasesItsSlot()
+    {
+        using MpvPlayer player = TestPlayer.Create("libmpv");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseResolver = new ManualResetEventSlim();
+        Task creation = Task.Run(() =>
+        {
+            var options = new MpvOpenGlInitOptions(_ =>
+            {
+                entered.TrySetResult();
+                releaseResolver.Wait(TimeSpan.FromSeconds(10));
+                return 0;
+            });
+            MpvException error = Assert.Throws<MpvException>(() => player.CreateOpenGlRenderContext(options));
+            Assert.Equal(MpvError.Unsupported, error.ErrorCode);
+        });
+
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Task.Run(player.Dispose).WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.False(player.IsDisposed);
+        }
+        finally
+        {
+            releaseResolver.Set();
+            await creation.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        using var replacement = player.CreateSoftwareRenderContext();
+        Assert.False(replacement.IsDisposed);
     }
 
     [Fact]
     public async Task SoftwareRenderContext_RendersRealVideoFrameIntoBgr0Buffer()
     {
-        await using MpvClient client = CreateLibMpvClient();
+        await using MpvPlayer player = TestPlayer.Create("libmpv");
+        await using MpvClient client = player.CreateClient();
         using var updateSignal = new AutoResetEvent(false);
-        using MpvSoftwareRenderContext render = client.CreateSoftwareRenderContext();
+        using MpvSoftwareRenderContext render = player.CreateSoftwareRenderContext();
 
         render.SetUpdateCallback(() => updateSignal.Set());
 
@@ -227,8 +267,8 @@ public sealed class MpvRenderContextTests
     [Fact]
     public async Task RenderContext_ConcurrentDisposeWaitsForInFlightCallsAndRejectsNewCalls()
     {
-        await using MpvClient client = CreateLibMpvClient();
-        MpvSoftwareRenderContext render = client.CreateSoftwareRenderContext();
+        await using MpvPlayer player = TestPlayer.Create("libmpv");
+        MpvSoftwareRenderContext render = player.CreateSoftwareRenderContext();
 
         const int width = 16;
         const int height = 16;
@@ -273,8 +313,8 @@ public sealed class MpvRenderContextTests
     [Fact]
     public unsafe void SoftwareRenderContext_ValidatesBufferAlignmentAndRgb24Stride()
     {
-        using MpvClient client = CreateLibMpvClient();
-        using MpvSoftwareRenderContext render = client.CreateSoftwareRenderContext();
+        using MpvPlayer player = TestPlayer.Create("libmpv");
+        using MpvSoftwareRenderContext render = player.CreateSoftwareRenderContext();
 
         // Allocate extra byte so we can intentionally construct a non-4-byte-aligned Span/pointer
         byte[] raw = new byte[16 * 4 * 8 + 8];
@@ -304,15 +344,6 @@ public sealed class MpvRenderContextTests
                 new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
         }
     }
-
-    private static MpvClient CreateLibMpvClient() =>
-        MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Wakeup },
-            c =>
-            {
-                c.SetOption("vo", "libmpv");
-                c.SetOption("ao", "null");
-            });
 
     private sealed class RecordingDispatcher : IMpvEventDispatcher
     {

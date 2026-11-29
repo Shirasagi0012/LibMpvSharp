@@ -23,7 +23,7 @@ internal sealed unsafe partial class EglProducer : FrameProducer
     private readonly delegate* unmanaged<nint, nint, int*, int*, int*, int> _export;
     public override MpvRenderContext Context => _mpv;
 
-    public EglProducer(MpvClient client, bool x11, MpvNativeDisplayProvider? provider,
+    public EglProducer(MpvPlayer player, bool x11, MpvNativeDisplayProvider? provider,
         IReadOnlyList<PlatformGraphicsDrmFormat>? formats, MpvVideoRenderer renderer)
     {
         _formats = formats;
@@ -58,7 +58,7 @@ internal sealed unsafe partial class EglProducer : FrameProducer
             _eglContext = eglCreateContext(_display, config, 0, contextAttrs);
             Require(_eglContext != 0 && eglMakeCurrent(_display, _surface, _surface, _eglContext) != 0, "activate the producer context");
             _gl = new GlInterface(new(GlProfileType.OpenGLES, 3, 0), eglGetProcAddress);
-            _mpv = client.CreateOpenGlRenderContext(_connection.Options(eglGetProcAddress, renderer));
+            _mpv = player.CreateOpenGlRenderContext(_connection.Options(eglGetProcAddress, renderer));
         }
         catch { Dispose(); throw; }
     }

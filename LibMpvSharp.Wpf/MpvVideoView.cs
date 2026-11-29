@@ -7,11 +7,11 @@ using System.Windows.Threading;
 
 namespace LibMpvSharp.Wpf;
 
-/// <summary>Displays video from a borrowed, initialized libmpv client.</summary>
+/// <summary>Displays video from a player owned by the caller.</summary>
 public sealed class MpvVideoView : FrameworkElement
 {
-    public static readonly DependencyProperty ClientProperty = DependencyProperty.Register(
-        nameof(Client), typeof(MpvClient), typeof(MpvVideoView), new PropertyMetadata(null, OnInputChanged));
+    public static readonly DependencyProperty PlayerProperty = DependencyProperty.Register(
+        nameof(Player), typeof(MpvPlayer), typeof(MpvVideoView), new PropertyMetadata(null, OnInputChanged));
     public static readonly DependencyProperty BackendProperty = DependencyProperty.Register(
         nameof(Backend), typeof(MpvWpfBackend), typeof(MpvVideoView), new PropertyMetadata(MpvWpfBackend.Auto, OnInputChanged),
         value => Enum.IsDefined((MpvWpfBackend)value));
@@ -31,7 +31,7 @@ public sealed class MpvVideoView : FrameworkElement
     public static readonly DependencyProperty LastErrorProperty = LastErrorKey.DependencyProperty;
 
     private readonly Decorator _host = new();
-    private readonly ConditionalWeakTable<MpvClient, string> _suspendedTracks = new();
+    private readonly ConditionalWeakTable<MpvPlayer, string> _suspendedTracks = new();
     private IVideoPresenter? _presenter;
     private MpvClient? _attachedClient;
     private Window? _window;
@@ -46,7 +46,7 @@ public sealed class MpvVideoView : FrameworkElement
         Unloaded += OnUnloaded;
     }
 
-    public MpvClient? Client { get => (MpvClient?)GetValue(ClientProperty); set => SetValue(ClientProperty, value); }
+    public MpvPlayer? Player { get => (MpvPlayer?)GetValue(PlayerProperty); set => SetValue(PlayerProperty, value); }
     public MpvWpfBackend Backend { get => (MpvWpfBackend)GetValue(BackendProperty); set => SetValue(BackendProperty, value); }
     public string NativeVo { get => (string)GetValue(NativeVoProperty); set => SetValue(NativeVoProperty, value); }
     public Brush? Background { get => (Brush?)GetValue(BackgroundProperty); set => SetValue(BackgroundProperty, value); }
@@ -165,11 +165,10 @@ public sealed class MpvVideoView : FrameworkElement
         {
             Detach();
             SetValue(LastErrorKey, null);
-            if (!IsLoaded || PresentationSource.FromVisual(this) is null || Client is not { } client)
+            if (!IsLoaded || PresentationSource.FromVisual(this) is null || Player is not { } player)
                 return;
 
-            if (!client.IsInitialized)
-                throw new InvalidOperationException("The video view requires an initialized MpvClient.");
+            var client = player.CreateClient();
             _attachedClient = client;
             SuspendVideo(client);
             if (backend == MpvWpfBackend.Auto)
@@ -188,10 +187,10 @@ public sealed class MpvVideoView : FrameworkElement
                 Attach(client, backend);
             }
 
-            var vid = _suspendedTracks.TryGetValue(client, out var saved) ? saved : "auto";
+            var vid = _suspendedTracks.TryGetValue(player, out var saved) ? saved : "auto";
             if (vid != "no")
                 SetVideo(client, vid);
-            _suspendedTracks.Remove(client);
+            _suspendedTracks.Remove(player);
             _presenter!.Redraw();
             SetValue(ActiveBackendKey, backend);
             SetValue(IsReadyKey, true);
@@ -213,9 +212,9 @@ public sealed class MpvVideoView : FrameworkElement
             client.SetProperty("vo", "libmpv");
         _presenter = backend switch
         {
-            MpvWpfBackend.D3D11Image => new D3DImagePresenter(this, client),
+            MpvWpfBackend.D3D11Image => new D3DImagePresenter(this, client.Player),
             MpvWpfBackend.NativeWindow => new NativeWindowPresenter(client, NativeVo),
-            MpvWpfBackend.Software => new SoftwarePresenter(this, client),
+            MpvWpfBackend.Software => new SoftwarePresenter(this, client.Player),
             _ => throw new ArgumentOutOfRangeException(nameof(backend)),
         };
         _host.Child = _presenter.Visual;
@@ -252,8 +251,8 @@ public sealed class MpvVideoView : FrameworkElement
         NativeWindowPresenter.WithWindowMessages(() =>
         {
             string track = client.GetPropertyString("options/vid");
-            if (track != "no" || !_suspendedTracks.TryGetValue(client, out _))
-                _suspendedTracks.AddOrUpdate(client, track);
+            if (track != "no" || !_suspendedTracks.TryGetValue(client.Player, out _))
+                _suspendedTracks.AddOrUpdate(client.Player, track);
             if (track != "no")
                 client.SetProperty("vid", "no");
         });
@@ -278,8 +277,12 @@ public sealed class MpvVideoView : FrameworkElement
         }
         finally
         {
-            _attachedClient = null;
-            ReleasePresenter();
+            try { ReleasePresenter(); }
+            finally
+            {
+                _attachedClient?.Dispose();
+                _attachedClient = null;
+            }
         }
     }
 

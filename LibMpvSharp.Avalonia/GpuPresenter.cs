@@ -94,7 +94,7 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
     {
         try
         {
-            using var producer = FrameProducer.Create(Client, interop, x11, display, Renderer);
+            using var producer = FrameProducer.Create(Client.Player, interop, x11, display, Renderer);
             Volatile.Write(ref _renderContext, producer.Context);
             producer.Context.SetUpdateCallback(() => _wake.Set());
             RenderFrames(producer, interop);

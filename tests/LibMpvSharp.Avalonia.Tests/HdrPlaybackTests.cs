@@ -19,6 +19,19 @@ public sealed partial class WindowsPlaybackTests
         WithWindow(backend, async (window, view, client, sdrFile) =>
         {
             var readback = new Readback();
+            async Task WaitForOutput(Func<bool> ready, string expected)
+            {
+                try { await Until(ready, expected, view); }
+                catch (TimeoutException)
+                {
+                    var properties = new[] { "path", "vid", "pause", "current-vo", "video-out-params/gamma", "hdr-compute-peak" }
+                        .Select(name => $"{name}={(client.TryGetPropertyString(name, out var value) ? value : "<unavailable>")}");
+                    var patches = readback.Pixels?.Select(pixel => pixel.ToString("F3")) ?? [];
+                    output.WriteLine($"{backend}, HDR={view.IsHdrOutputActive}, {string.Join(", ", properties)}, patches=[{string.Join(", ", patches)}]");
+                    throw;
+                }
+            }
+
             window.Content = null;
             var grid = new Grid();
             grid.Children.Add(view);
@@ -40,12 +53,12 @@ public sealed partial class WindowsPlaybackTests
                 await Until(() => view.IsHdrOutputActive, "FP16 output", view);
                 float[]? nits = null;
                 // Re-read the retained composition layer until it contains the new paused frame.
-                await Until(() =>
+                await WaitForOutput(() =>
                 {
                     readback.InvalidateVisual();
                     nits = readback.Pixels?.Select(p => p.X * (float)white).ToArray();
                     return nits is { Length: 7 } && nits[0] < 20 && nits[6] > white;
-                }, "HDR ladder in the composition layer", view);
+                }, "HDR ladder in the composition layer");
                 var peak = white * volume.Value.HeadroomRatio.Value;
                 output.WriteLine($"{backend} white {white:F1}, peak {peak:F1} nits. Patches: {string.Join(", ", nits!.Select(n => n.ToString("F1")))}");
                 Assert.InRange(nits![0], 8, 12);
@@ -66,11 +79,13 @@ public sealed partial class WindowsPlaybackTests
                 }, "mpv overlay at composition reference white", view);
                 await Task.Run(() => client.Command("osd-overlay", "1", "none", ""));
                 await Task.Run(() => client.Command("loadfile", Path.Combine(AppContext.BaseDirectory, "Media", "hdr10-red.mkv")));
-                await Until(() =>
+                await WaitForOutput(() =>
                 {
                     readback.InvalidateVisual();
-                    return readback.Pixels?[3] is { X: > 1, Y: < 0, Z: < 0 };
-                }, "signed BT.2020 red", view);
+                    // The ladder measures luminance. BT.2020 red extends beyond scRGB's primaries with negative G and B.
+                    return readback.Pixels?[3] is { X: > 0.05f } red
+                        && red.Y < -0.02f * red.X && red.Z < -0.003f * red.X;
+                }, "signed BT.2020 red");
                 client.SetProperty("tone-mapping", "st2094-40");
                 view.HdrMode = MpvHdrMode.Sdr;
                 await Until(() => view.IsReady && !view.IsHdrOutputActive,
@@ -80,21 +95,25 @@ public sealed partial class WindowsPlaybackTests
                 await Until(() => view.IsHdrOutputActive, "HDR after restoring Auto", view);
                 Assert.Equal("st2094-40", client.GetPropertyString("tone-mapping"));
                 await Task.Run(() => client.Command("loadfile", Path.Combine(AppContext.BaseDirectory, "Media", "hlg-ladder.mkv")));
-                try
+                await WaitForOutput(() =>
                 {
-                    await Until(() =>
-                    {
-                        readback.InvalidateVisual();
-                        return client.TryGetPropertyString("video-out-params/gamma", out var gamma) && gamma == "hlg"
-                            && client.GetPropertyString("hdr-compute-peak") == "auto" && view.IsHdrOutputActive
-                            && readback.Pixels is { } pixels && pixels[6].Y > 1 && pixels[6].Y > pixels[0].Y * 3;
-                    }, "HLG ladder with automatic peak detection", view);
-                }
-                finally
-                {
-                    client.TryGetPropertyString("video-out-params/gamma", out var gamma);
-                    output.WriteLine($"Transfer {gamma}, HDR {view.IsHdrOutputActive}, detection {client.GetPropertyString("hdr-compute-peak")}, green {string.Join(", ", readback.Pixels?.Select(p => p.Y.ToString("F3")) ?? [])}");
-                }
+                    readback.InvalidateVisual();
+                    return client.TryGetPropertyString("video-out-params/gamma", out var gamma) && gamma == "hlg"
+                        && client.GetPropertyString("hdr-compute-peak") == "auto" && view.IsHdrOutputActive
+                        && readback.Pixels is { } pixels && pixels[6].Y > 1 && pixels[6].Y > pixels[0].Y * 3;
+                }, "HLG ladder with automatic peak detection");
+
+                Assert.Equal("scrgb", client.GetPropertyString("target-trc"));
+                await view.DetachAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Null(view.Player);
+                Assert.False(view.IsHdrOutputActive);
+                Assert.Equal(originalTrc, client.GetPropertyString("target-trc"));
+                Assert.Equal(originalWhite, client.GetPropertyString("hdr-reference-white"));
+                Assert.Equal("st2094-40", client.GetPropertyString("tone-mapping"));
+
+                view.Player = client.Player;
+                await WaitReady(view, backend);
+                await WaitForOutput(() => view.IsHdrOutputActive, "HDR after reattaching the same player");
             }
             else
             {

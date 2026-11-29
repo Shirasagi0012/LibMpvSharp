@@ -12,7 +12,7 @@ using D9 = Vortice.Direct3D9;
 
 namespace LibMpvSharp.Wpf;
 
-internal sealed partial class D3DImagePresenter(MpvVideoView view, MpvClient client) : IVideoPresenter
+internal sealed partial class D3DImagePresenter(MpvVideoView view, MpvPlayer player) : IVideoPresenter
 {
     private readonly Image _visual = new() { Stretch = Stretch.Fill };
     private readonly D3DImage _image = new();
@@ -63,7 +63,7 @@ internal sealed partial class D3DImagePresenter(MpvVideoView view, MpvClient cli
         multithread.SetMultithreadProtected(true);
         _completion = _device.CreateQuery(new QueryDescription(QueryType.Event));
         Resize();
-        _context = client.CreateD3d11RenderContext(new(_device.NativePointer));
+        _context = player.CreateD3d11RenderContext(new(_device.NativePointer));
         _visual.Source = _image;
         _image.IsFrontBufferAvailableChanged += FrontBufferChanged;
         _context.SetUpdateCallback(new RenderDispatcher(view.Dispatcher), () => RequestFrame(checkDevice: false));

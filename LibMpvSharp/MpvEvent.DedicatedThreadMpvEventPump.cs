@@ -22,15 +22,16 @@ internal sealed unsafe class DedicatedThreadMpvEventPump : IMpvEventPump
     public DedicatedThreadMpvEventPump(
         SafeMpvHandle handle,
         IMpvRawEventSink sink,
-        string threadName = "LibMpvSharp Event Pump")
+        string? threadName = null)
     {
         ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(sink);
-        ArgumentException.ThrowIfNullOrWhiteSpace(threadName);
+        if (threadName is not null)
+            ArgumentException.ThrowIfNullOrWhiteSpace(threadName);
 
         _handle = handle;
         _sink = sink;
-        _threadName = threadName;
+        _threadName = threadName ?? "LibMpvSharp Event Pump";
     }
 
     public void Start()

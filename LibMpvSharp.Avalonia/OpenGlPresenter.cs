@@ -22,6 +22,7 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
     public override ValueTask DisposeAsync()
     {
         View.SetChild(null);
+        _control?.VerifyReleased();
         _control = null;
         return default;
     }
@@ -31,6 +32,7 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
         private MpvOpenGlRenderContext? _context;
         private DisplayConnection? _display;
         private GlWhiteScale? _normalize;
+        private bool _contextLost;
 
         private static readonly PlatformSurfaceColorFormat Linear = new(PlatformPixelEncoding.RgbaF16, PlatformColorSpace.ScRgbLinear);
 
@@ -40,12 +42,19 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
             RequestNextFrameRendering();
         }
 
+        public void VerifyReleased()
+        {
+            if (_context != null)
+                throw new InvalidOperationException("Avalonia could not make the original OpenGL context current to release the mpv renderer.");
+        }
+
         protected override void OnOpenGlInit(GlInterface gl)
         {
+            if (_contextLost) return;
             try
             {
                 _display = DisplayConnection.Open(presenter.View.IsX11, presenter.View.NativeDisplayProvider);
-                _context = presenter.Client.CreateOpenGlRenderContext(_display.Options(gl.GetProcAddress, presenter.Renderer));
+                _context = presenter.Client.Player.CreateOpenGlRenderContext(_display.Options(gl.GetProcAddress, presenter.Renderer));
                 _context.SetUpdateCallback(UiDispatcher.Instance, RequestNextFrameRendering);
                 presenter._initialized.TrySetResult();
             }
@@ -58,7 +67,7 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
 
         protected override void OnOpenGlRender(GlInterface gl, int fb)
         {
-            if (_context == null) return;
+            if (_contextLost || _context == null) return;
             try
             {
                 var size = presenter.View.TargetSize;
@@ -80,14 +89,19 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
 
         protected override void OnOpenGlDeinit(GlInterface gl)
         {
-            _normalize?.Dispose();
-            _normalize = null;
-            Release();
+            if (_contextLost) return;
+            try { _normalize?.Dispose(); }
+            finally
+            {
+                _normalize = null;
+                Release();
+            }
         }
 
         protected override void OnOpenGlLost()
         {
-            Release();
+            // Avalonia has already discarded the original GL context.
+            _contextLost = true;
             _normalize = null;
             presenter.ReportError(new InvalidOperationException("The video OpenGL context was lost."));
         }

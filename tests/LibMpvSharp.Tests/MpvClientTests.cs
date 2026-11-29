@@ -7,22 +7,23 @@ public sealed class MpvClientTests
     [Fact]
     public void OptionsValidation_RejectsIncompatibleSettings()
     {
+        using MpvPlayer player = TestPlayer.Create();
         Assert.Throws<ArgumentException>(() =>
-            new MpvClient(new MpvClientOptions
+            player.CreateClient(options: new MpvClientOptions
             {
                 EventPumpMode = MpvEventPumpMode.Manual,
                 EventDispatcher = ThreadPoolMpvEventDispatcher.Shared,
             }));
 
         Assert.Throws<ArgumentException>(() =>
-            new MpvClient(new MpvClientOptions
+            player.CreateClient(options: new MpvClientOptions
             {
                 EventPumpMode = MpvEventPumpMode.DedicatedThread,
                 EventDispatcher = ThreadPoolMpvEventDispatcher.Shared,
             }));
 
         Assert.Throws<ArgumentException>(() =>
-            new MpvClient(new MpvClientOptions
+            player.CreateClient(options: new MpvClientOptions
             {
                 EventPumpMode = MpvEventPumpMode.Wakeup,
                 DedicatedThreadName = "Custom",
@@ -30,41 +31,27 @@ public sealed class MpvClientTests
     }
 
     [Fact]
-    public async Task TwoStageLifecycle_EnforcesInitializationAndDisposalGuards()
+    public async Task CreatedClientIsReadyAndDisposalRejectsFurtherCalls()
     {
-        var client = new MpvClient(new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Manual });
-        try
-        {
-            Assert.False(client.IsInitialized);
-            Assert.False(client.IsDisposed);
-            Assert.NotEmpty(client.ClientName);
-            Assert.True(client.ClientId > 0);
+        using MpvPlayer player = TestPlayer.Create();
+        MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
+        Assert.False(client.IsDisposed);
+        Assert.NotEmpty(client.ClientName);
+        Assert.True(client.ClientId > 0);
+        Assert.True(client.DrainEvents() >= 0);
 
-            Assert.Throws<InvalidOperationException>(() => client.DrainEvents());
-            await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetPropertyDoubleAsync("volume"));
-
-            client.SetOption("vo", "null");
-            client.SetOption("ao", "null");
-            client.Initialize();
-
-            Assert.True(client.IsInitialized);
-            Assert.Throws<InvalidOperationException>(() => client.Initialize());
-        }
-        finally
-        {
-            client.Dispose();
-        }
-
+        await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(client.IsDisposed);
         Assert.Throws<ObjectDisposedException>(() => client.GetPropertyDouble("volume"));
         Assert.Throws<ObjectDisposedException>(() => client.DrainEvents());
-        client.Dispose(); // idempotent
+        client.Dispose();
     }
 
     [Fact]
     public void EmbeddedNul_IsRejectedBeforeLibmpvCanUseATruncatedString()
     {
-        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
         client.SetProperty("force-media-title", "original");
 
         Assert.Throws<ArgumentException>(() => client.SetProperty("force-media-title\0suffix", "changed"));
@@ -72,14 +59,15 @@ public sealed class MpvClientTests
         Assert.Throws<ArgumentException>(() => client.Command("set", "force-media-title", "changed\0suffix"));
         Assert.Equal("original", client.GetPropertyString("force-media-title"));
 
-        Assert.Throws<ArgumentException>(() => client.RegisterStreamProtocol("teststream\0suffix", _ => null));
-        client.RegisterStreamProtocol("teststream", _ => null);
+        Assert.Throws<ArgumentException>(() => player.RegisterStreamProtocol("teststream\0suffix", _ => null));
+        player.RegisterStreamProtocol("teststream", _ => null);
     }
 
     [Fact]
-    public void CreateAndInitialize_SupportsSyncPropertiesTryGetAndCommands()
+    public void Client_SupportsSyncPropertiesTryGetAndCommands()
     {
-        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
 
         // DrainEvents in Wakeup mode should throw, while Manual works
         Assert.True(client.DrainEvents() >= 0);
@@ -145,7 +133,8 @@ public sealed class MpvClientTests
     [Fact]
     public async Task AsyncPropertiesAndCommands_WorkEndToEndWithWakeupPump()
     {
-        await using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Wakeup);
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Wakeup });
 
         Assert.Throws<InvalidOperationException>(() => client.DrainEvents());
 
@@ -185,7 +174,8 @@ public sealed class MpvClientTests
     [Fact]
     public async Task ManualPump_InvalidNativeCommandFailsImmediatelyWithoutAReply()
     {
-        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
 
         Task result = client.CommandAsync("libmpvsharp-unknown-command");
         Assert.True(result.IsFaulted);
@@ -198,7 +188,8 @@ public sealed class MpvClientTests
     [InlineData(true)]
     public async Task FailedSubmissionReturnsRegisteredTaskAndPreservesTheWinningFailure(bool disposeDuringSubmission)
     {
-        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
         var request = new PendingVoidMpvRequest();
         var submissionError = new InvalidOperationException("submission failed");
 
@@ -223,7 +214,8 @@ public sealed class MpvClientTests
     [Fact]
     public async Task CancellationDuringAcceptedSubmissionCompletesTheRegisteredTask()
     {
-        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
         using var source = new CancellationTokenSource();
         var request = new PendingVoidMpvRequest();
 
@@ -242,7 +234,8 @@ public sealed class MpvClientTests
     [Fact]
     public async Task ManualPump_AsyncRequestsCancellationAndDisposeFailure_AreDeterministic()
     {
-        using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Manual);
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
 
         // Pre-canceled token returns canceled immediately
         using (var preCanceled = new CancellationTokenSource())
@@ -282,7 +275,8 @@ public sealed class MpvClientTests
     [Fact]
     public async Task ObserveProperty_DeliversTypedChangesUnavailableStateAndUnobservesCleanly()
     {
-        await using MpvClient client = CreateHeadlessClient(MpvEventPumpMode.Wakeup);
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Wakeup });
 
         var volumeUpdated = new TaskCompletionSource<MpvPropertyChange<double>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var unavailableObserved = new TaskCompletionSource<MpvPropertyChange<double>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -347,26 +341,24 @@ public sealed class MpvClientTests
         var unhandledTcs = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         var rawEvents = new ConcurrentQueue<MpvEventId>();
 
-        await using MpvClient client = MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = MpvEventPumpMode.DedicatedThread, DedicatedThreadName = "Test Mpv Pump" },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-                c.RequestLogMessages(MpvLogLevel.Debug);
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient(options: new()
+        {
+            EventPumpMode = MpvEventPumpMode.DedicatedThread,
+            DedicatedThreadName = "Test Mpv Pump",
+        });
+        client.LogMessage += (_, e) => logMessageTcs.TrySetResult(e);
+        client.ClientMessage += (_, e) =>
+        {
+            if (e.Arguments.Count == 2 && e.Arguments[0] == "throw-me")
+                throw new InvalidOperationException("user handler error");
 
-                c.LogMessage += (_, e) => logMessageTcs.TrySetResult(e);
-                c.ClientMessage += (_, e) =>
-                {
-                    if (e.Arguments.Count == 2 && e.Arguments[0] == "throw-me")
-                        throw new InvalidOperationException("user handler error");
-
-                    clientMessageTcs.TrySetResult(e);
-                };
-                c.UnhandledEventException += (_, e) => unhandledTcs.TrySetResult(e.Exception);
-                c.EventReceived += (_, e) => rawEvents.Enqueue(e.EventId);
-                c.Shutdown += (_, _) => shutdownTcs.TrySetResult();
-            });
+            clientMessageTcs.TrySetResult(e);
+        };
+        client.UnhandledEventException += (_, e) => unhandledTcs.TrySetResult(e.Exception);
+        client.EventReceived += (_, e) => rawEvents.Enqueue(e.EventId);
+        client.Shutdown += (_, _) => shutdownTcs.TrySetResult();
+        client.RequestLogMessages(MpvLogLevel.Debug);
 
         // Trigger handler exception first, then valid client message to confirm pump keeps running
         await client.CommandAsync("script-message-to", client.ClientName, "throw-me", "1").WaitAsync(TimeSpan.FromSeconds(5));
@@ -390,26 +382,13 @@ public sealed class MpvClientTests
     }
 
     [Fact]
-    public void FailedInitialize_RejectsRetryAllowsIdempotentDisposeAndNewClientWorks()
+    public void InitializationFailureDoesNotPublishAPlayerAndTheNextCreationSucceeds()
     {
-        using var failedClient = new MpvClient(new MpvClientOptions { EventPumpMode = MpvEventPumpMode.Manual });
-        // list-properties=yes causes mp_initialize() to return failure AFTER mpctx->initialized = true
-        failedClient.SetOption("list-properties", "yes");
+        Assert.Throws<MpvException>(() => MpvPlayer.Create(configure => configure.SetOption("list-properties", "yes")));
 
-        Assert.Throws<MpvException>(() => failedClient.Initialize());
-
-        // Second Initialize() must be rejected in managed code rather than re-entering native mpv_initialize
-        Assert.Throws<InvalidOperationException>(() => failedClient.Initialize());
-        Assert.Throws<InvalidOperationException>(() => failedClient.GetPropertyDouble("volume"));
-
-        // Dispose remains idempotent and safe
-        failedClient.Dispose();
-        failedClient.Dispose();
-
-        // A brand-new client still initializes and works normally
-        using MpvClient healthyClient = CreateHeadlessClient(MpvEventPumpMode.Manual);
-        Assert.True(healthyClient.IsInitialized);
-        Assert.True(healthyClient.TryGetPropertyDouble("volume", out _));
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient();
+        Assert.True(client.TryGetPropertyDouble("volume", out _));
     }
 
     [Theory]
@@ -420,18 +399,13 @@ public sealed class MpvClientTests
         var dispatcher = new ControllableFailingDispatcher();
         var unhandledReceived = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        await using MpvClient client = MpvClient.CreateAndInitialize(
-            new MpvClientOptions
-            {
-                EventPumpMode = MpvEventPumpMode.Wakeup,
-                EventDispatcher = dispatcher,
-            },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-                c.UnhandledEventException += (_, e) => unhandledReceived.TrySetResult(e.Exception);
-            });
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient(options: new()
+        {
+            EventPumpMode = MpvEventPumpMode.Wakeup,
+            EventDispatcher = dispatcher,
+        });
+        client.UnhandledEventException += (_, e) => unhandledReceived.TrySetResult(e.Exception);
 
         // Initial sanity check while dispatcher is healthy
         Assert.True(await client.GetPropertyDoubleAsync("volume").WaitAsync(TimeSpan.FromSeconds(5)) >= 0);
@@ -473,15 +447,6 @@ public sealed class MpvClientTests
                 _ => false,
             };
     }
-
-    private static MpvClient CreateHeadlessClient(MpvEventPumpMode mode) =>
-        MpvClient.CreateAndInitialize(
-            new MpvClientOptions { EventPumpMode = mode },
-            c =>
-            {
-                c.SetOption("vo", "null");
-                c.SetOption("ao", "null");
-            });
 
     private static void DrainUntil(Func<bool> condition, MpvClient client)
     {

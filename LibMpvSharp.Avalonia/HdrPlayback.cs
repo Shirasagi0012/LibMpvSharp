@@ -220,9 +220,8 @@ internal sealed class HdrOptions(MpvClient client) : IDisposable
     {
         try
         {
-            if (client.IsInitialized)
-                foreach (var (name, value) in _original)
-                    client.SetProperty(name, value);
+            foreach (var (name, value) in _original)
+                client.SetProperty(name, value);
         }
         catch (ObjectDisposedException) when (client.IsDisposed) { }
         _original.Clear();

@@ -152,11 +152,6 @@ internal static unsafe class MpvStreamCallbackBridge
 
     internal static int ActiveStreamCount => ActiveStreams.Count;
 
-    internal sealed class ProtocolRegistration(Func<string, IMpvCustomStream?> openFactory)
-    {
-        public IMpvCustomStream? Open(string uri) => openFactory(uri);
-    }
-
     internal sealed class StreamInstance(IMpvCustomStream stream)
     {
         private readonly Lock _stateLock = new();
@@ -209,11 +204,11 @@ internal static unsafe class MpvStreamCallbackBridge
                 return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
 
             var regHandle = GCHandle.FromIntPtr((nint)userData);
-            if (regHandle.Target is not ProtocolRegistration registration)
+            if (regHandle.Target is not Func<string, IMpvCustomStream?> openStream)
                 return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
 
             string uri = MpvMarshaling.DecodeUtf8(uriPtr);
-            customStream = registration.Open(uri);
+            customStream = openStream(uri);
             if (customStream is null)
                 return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
 

@@ -34,7 +34,24 @@ public sealed partial class MpvVideoViewTests
         Assert.False(scene.View.IsReady);
         Assert.Null(scene.View.ActiveBackend);
         Assert.False(scene.Client.IsDisposed);
-        using var next = scene.Client.CreateSoftwareRenderContext();
+        using var next = scene.Player.CreateSoftwareRenderContext();
+    });
+
+    [Fact]
+    public Task CancellingWindowCloseReattachesThePlayer() => OnSta(async () =>
+    {
+        using var scene = new Scene(MpvWpfBackend.Software);
+        await scene.WaitForBackend(MpvWpfBackend.Software);
+        var window = Window.GetWindow(scene.View)!;
+        window.Closing += CancelClose;
+        try { scene.Close(); }
+        finally { window.Closing -= CancelClose; }
+
+        await scene.WaitForBackend(MpvWpfBackend.Software);
+        Assert.Equal(2, scene.ReadyCount);
+        Assert.Same(scene.Player, scene.View.Player);
+
+        static void CancelClose(object? sender, System.ComponentModel.CancelEventArgs args) => args.Cancel = true;
     });
 
     [Fact]
@@ -70,7 +87,7 @@ public sealed partial class MpvVideoViewTests
         scene.RemoveView();
         await Until(() => !scene.View.IsReady, "Unloaded");
         Assert.Null(scene.View.ActiveBackend);
-        using var next = scene.Client.CreateSoftwareRenderContext();
+        using var next = scene.Player.CreateSoftwareRenderContext();
     });
 
     [Theory]
@@ -116,11 +133,11 @@ public sealed partial class MpvVideoViewTests
         await scene.WaitForBackend(MpvWpfBackend.D3D11Image);
         await scene.WaitForPicture(MpvWpfBackend.D3D11Image);
         Assert.Equal(4, scene.ReadyCount);
-        scene.View.Client = null;
+        scene.View.Player = null;
         await Until(() => !scene.View.IsReady, "client detach");
         Assert.Null(scene.View.ActiveBackend);
         Assert.False(scene.Client.IsDisposed);
-        scene.View.Client = scene.Client;
+        scene.View.Player = scene.Player;
         await scene.WaitForBackend(MpvWpfBackend.D3D11Image);
         await scene.WaitForPicture(MpvWpfBackend.D3D11Image);
         Assert.Equal(track, scene.Client.GetPropertyString("vid"));
@@ -132,7 +149,7 @@ public sealed partial class MpvVideoViewTests
     public Task ExplicitFailureClearsReadyAndCanRecover() => OnSta(async () =>
     {
         using var scene = new Scene(MpvWpfBackend.Software);
-        using (var existing = scene.Client.CreateSoftwareRenderContext())
+        using (var existing = scene.Player.CreateSoftwareRenderContext())
         {
             await Until(() => scene.View.LastError is not null, "explicit attach failure");
             Assert.IsType<InvalidOperationException>(scene.View.LastError);
@@ -150,19 +167,21 @@ public sealed partial class MpvVideoViewTests
         private readonly string _clip = Path.Combine(Path.GetTempPath(), $"mpv-wpf-{Guid.NewGuid():N}.y4m");
         private readonly Window _window;
         private readonly Grid _layers;
+        public MpvPlayer Player { get; }
         public MpvClient Client { get; }
         public MpvVideoView View { get; }
         public int ReadyCount { get; private set; }
 
         public Scene(MpvWpfBackend backend, int width = 96, int height = 64)
         {
-            Client = MpvClient.CreateAndInitialize(configure: c =>
+            Player = MpvPlayer.Create(configure: c =>
             {
                 c.SetOption("vo", "libmpv");
                 c.SetOption("ao", "null");
                 c.SetOption("pause", true);
             });
-            View = new MpvVideoView { Client = Client, Backend = backend, Width = width, Height = height };
+            Client = Player.CreateClient();
+            View = new MpvVideoView { Player = Player, Backend = backend, Width = width, Height = height };
             View.Ready += (_, _) =>
             {
                 Assert.True(View.Dispatcher.CheckAccess());
@@ -247,6 +266,7 @@ public sealed partial class MpvVideoViewTests
             if (_window.IsVisible)
                 Close();
             Client.Dispose();
+            Player.Dispose();
             File.Delete(_clip);
         }
     }

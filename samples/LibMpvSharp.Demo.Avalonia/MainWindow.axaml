@@ -26,7 +26,7 @@
 
   <Grid RowDefinitions="*,Auto">
     <Grid ColumnDefinitions="*,Auto">
-      <mpv:MpvVideoView x:Name="VideoView" Client="{Binding Client}" Backend="{Binding SelectedBackend}"
+      <mpv:MpvVideoView x:Name="VideoView" Player="{Binding Player}" Backend="{Binding SelectedBackend}"
                         NativeVo="{Binding NativeVo}" local:PlayerBehaviors.ReadyCommand="{Binding NotifyViewReadyCommand}" />
       <Border Grid.Column="1" Width="300" Background="{DynamicResource ChromeBrush}"
               BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
