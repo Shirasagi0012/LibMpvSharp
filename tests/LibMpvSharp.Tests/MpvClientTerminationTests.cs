@@ -53,6 +53,8 @@ public sealed class MpvClientTerminationTests
         var late = Assert.Throws<InvalidOperationException>(() => client.ObserveProperty("volume", _ => { }));
         Assert.Same(fault.InnerException, late.InnerException);
         Assert.NotNull(late.InnerException);
+        var read = Assert.Throws<InvalidOperationException>(() => client.TryGetPropertyDouble("volume", out _));
+        Assert.Same(fault.InnerException, read.InnerException);
     }
 
     [Theory]
@@ -149,6 +151,8 @@ public sealed class MpvClientTerminationTests
         await client.DisposeAsync().AsTask().WaitAsync(Timeout);
         var later = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetPropertyDoubleAsync("volume").WaitAsync(Timeout));
         Assert.Equal(reason.Message, later.Message);
+        var read = Assert.Throws<InvalidOperationException>(() => client.TryGetPropertyDouble("time-pos", out _));
+        Assert.Equal(reason.Message, read.Message);
     }
 
     [Fact]
@@ -161,6 +165,7 @@ public sealed class MpvClientTerminationTests
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => pending);
         Assert.Throws<ObjectDisposedException>(() => client.ObserveProperty("volume", _ => { }));
+        Assert.Throws<ObjectDisposedException>(() => client.TryGetPropertyDouble("time-pos", out _));
         Assert.Throws<ObjectDisposedException>(() => client.AddHook("on_load", _ => { }));
     }
 }

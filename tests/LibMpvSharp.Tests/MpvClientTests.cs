@@ -98,6 +98,8 @@ public sealed class MpvClientTests
         client.SetProperty("user-data/payload", customNode);
         Assert.Equal(customNode, client.GetPropertyNode("user-data/payload"));
         Assert.True(client.TryGetPropertyNode("user-data/payload", out MpvNode? readNode) && customNode.Equals(readNode));
+        var wrongFormat = Assert.Throws<MpvException>(() => client.TryGetPropertyBool("user-data/payload", out _));
+        Assert.Equal(MpvError.PropertyFormat, wrongFormat.ErrorCode);
 
         client.DeleteProperty("user-data/payload");
         Assert.False(client.TryGetPropertyNode("user-data/payload", out _));
@@ -276,6 +278,28 @@ public sealed class MpvClientTests
     }
 
     [Fact]
+    public void ObservationsDistinguishZeroFalseAndEmptyStringFromAnUnavailableValue()
+    {
+        using MpvPlayer player = TestPlayer.Create();
+        using MpvClient client = player.CreateClient(options: new() { EventPumpMode = MpvEventPumpMode.Manual });
+        client.SetProperty("mute", false);
+        client.SetProperty("sub-delay", 0.0);
+        client.SetProperty("force-media-title", "");
+
+        bool? muted = null;
+        double? delay = null;
+        string? title = null;
+        using var muteSub = client.ObservePropertyBool("mute", change => muted = change.GetValueOrDefault(true));
+        using var delaySub = client.ObservePropertyDouble("sub-delay", change => delay = change.GetValueOrDefault(-1));
+        using var titleSub = client.ObservePropertyString("force-media-title", change => title = change.GetValueOrDefault("missing"));
+
+        DrainUntil(() => muted.HasValue && delay.HasValue && title != null, client);
+        Assert.False(muted);
+        Assert.Equal(0, delay);
+        Assert.Equal("", title);
+    }
+
+    [Fact]
     public async Task ObserveProperty_DeliversTypedChangesUnavailableStateAndUnobservesCleanly()
     {
         await using MpvPlayer player = TestPlayer.Create();
@@ -289,9 +313,11 @@ public sealed class MpvClientTests
 
         IDisposable volSub = client.ObservePropertyDouble("volume", change =>
         {
-            if (change.HasValue && Math.Abs(change.Value - 61.0) < 0.001)
+            if (!change.TryGetValue(out double volume))
+                return;
+            if (Math.Abs(volume - 61.0) < 0.001)
                 volumeUpdated.TrySetResult(change);
-            else if (volumeUpdated.Task.IsCompleted && change.HasValue && Math.Abs(change.Value - 91.0) < 0.001)
+            else if (volumeUpdated.Task.IsCompleted && Math.Abs(volume - 91.0) < 0.001)
                 Interlocked.Increment(ref volumeCallbacksAfterUnsubscribe);
         });
 
@@ -320,10 +346,13 @@ public sealed class MpvClientTests
         string untypedName = await untypedObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal("volume", volChange.Name);
-        Assert.Equal(61.0, volChange.Value, precision: 3);
+        Assert.True(volChange.TryGetValue(out double volume));
+        Assert.Equal(61.0, volume, precision: 3);
         Assert.Equal("time-pos", timePosChange.Name);
-        Assert.False(timePosChange.HasValue);
-        Assert.Equal(expectedNode, nodeChange.Value);
+        Assert.False(timePosChange.TryGetValue(out _));
+        Assert.Equal(-1, timePosChange.GetValueOrDefault(-1));
+        Assert.True(nodeChange.TryGetValue(out var node));
+        Assert.Equal(expectedNode, node);
         Assert.Equal("mute", untypedName);
 
         // Unobserve and ensure subsequent change does not invoke callback

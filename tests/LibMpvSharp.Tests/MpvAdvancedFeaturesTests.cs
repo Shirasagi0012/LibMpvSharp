@@ -59,8 +59,8 @@ public sealed class MpvAdvancedFeaturesTests
         var childObservedVolume = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
         using IDisposable childSub = observer.ObservePropertyDouble("volume", change =>
         {
-            if (change.HasValue && Math.Abs(change.Value - 58.0) < 0.001)
-                childObservedVolume.TrySetResult(change.Value);
+            if (change.TryGetValue(out double volume) && Math.Abs(volume - 58.0) < 0.001)
+                childObservedVolume.TrySetResult(volume);
         });
 
         await writer.SetPropertyAsync("volume", 58.0).WaitAsync(TimeSpan.FromSeconds(5));

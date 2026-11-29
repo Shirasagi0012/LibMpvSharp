@@ -64,9 +64,18 @@ public sealed class PlayerViewModelTests : IDisposable
         Assert.Equal(Clip, _player.LastFilePath);
         Assert.Equal("test clip.y4m", _player.WindowTitle);
         Assert.Equal("00:08", _player.DurationText);
+        _player.Volume = 37;
+        _player.Muted = true;
+        _player.Speed = 1.5;
+        _player.BeginSeek();
+        _player.UpdateSeekPosition(3);
         _player.Client.Command("stop");
-        Until(() => !_player.HasMedia && _player.IsIdle);
+        Until(() => !_player.HasMedia && _player.IsIdle && !_player.IsSeeking && !_player.IsSeekable && _player.Duration == 0 &&
+            _player.Position == 0 && _player.FileName == null && _player.MediaTitle == null);
         Assert.Equal("LibMpvSharp", _player.WindowTitle);
+        Assert.Equal(37, _player.Volume);
+        Assert.True(_player.Muted);
+        Assert.Equal(1.5, _player.Speed);
     }
 
     [Fact]
