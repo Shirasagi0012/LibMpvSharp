@@ -4,6 +4,12 @@ namespace LibMpvSharp.Demo.Shared;
 
 public sealed record PlayerSettings
 {
+    public static IReadOnlyList<string> ToneMappingPresets { get; } =
+    [
+        "auto", "st2094-40", "bt.2390", "spline", "st2094-10", "bt.2446a",
+        "clip", "mobius", "reinhard", "hable", "gamma", "linear"
+    ];
+
     public string Backend { get; init; } = "Auto";
     public string NativeVo { get; init; } = "gpu-next";
     public string HardwareDecoding { get; init; } = "auto-safe";
@@ -15,6 +21,7 @@ public sealed record PlayerSettings
     public bool Deband { get; init; }
     public bool Interpolation { get; init; }
     public string Scale { get; init; } = "spline36";
+    public string ToneMapping { get; init => field = ToneMappingPresets.Contains(value) ? value : "auto"; } = "auto";
     public string VideoSync { get; init; } = "audio";
     public bool AudioPitchCorrection { get; init; } = true;
     public bool ShowStats { get; init; }

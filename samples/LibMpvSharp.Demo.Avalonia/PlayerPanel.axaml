@@ -35,7 +35,7 @@
           <Button Grid.Column="1" Command="{Binding ResetSettingsCommand}" Content="Reset" />
         </Grid>
         <Grid Classes="fields" ColumnDefinitions="Auto,*" ColumnSpacing="10"
-              RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
+              RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
           <TextBlock Text="Backend" />
           <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableBackends}"
                     SelectedItem="{Binding SelectedBackend}" AutomationProperties.Name="Backend" />
@@ -51,6 +51,10 @@
           <TextBlock Grid.Row="4" Text="Video sync" />
           <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{x:Static local:AvaloniaPlayerViewModel.VideoSyncPresets}"
                     SelectedItem="{Binding VideoSync}" AutomationProperties.Name="Video sync" />
+          <TextBlock Grid.Row="5" Text="HDR tone mapping" />
+          <ComboBox Grid.Row="5" Grid.Column="1" ItemsSource="{x:Static shared:PlayerSettings.ToneMappingPresets}"
+                    SelectedItem="{Binding ToneMapping, Mode=TwoWay}" AutomationProperties.Name="HDR tone mapping"
+                    ToolTip.Tip="auto follows the mpv default. With gpu-next, choose st2094-40 to use HDR10+ curves." />
         </Grid>
         <Separator />
         <StackPanel Spacing="3">

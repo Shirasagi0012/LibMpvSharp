@@ -51,7 +51,10 @@ Windows Auto prefers the Skia custom visual. Linux Auto starts with OpenGL and c
 interop. The Linux shared-texture paths require export and import of the same FP16 DRM format
 (`AB4H`) and modifier. X11 and ordinary 8-bit windows play HDR material through mpv's SDR path.
 
-The player uses the current window white and headroom for client-side BT.2390 tone mapping. A valid
+The player supplies the current window white and headroom to mpv for client-side tone mapping.
+The client controls the `tone-mapping` option throughout playback. In the Avalonia demo, **Settings →
+HDR tone mapping** defaults to `auto` and applies changes during playback. With `gpu-next`, `auto`
+uses `spline`. Choose `st2094-40` to use HDR10+ curves when the source supplies them. A valid
 MaxCLL selects static peak metadata. Other sources use mpv's automatic peak detection. A relative
 window with no absolute white uses 203 nits as its reference. With platform-owned perceptual mapping,
 the player preserves the HDR range for the compositor. Color settings on the borrowed client are

@@ -122,6 +122,8 @@ public sealed class PlayerViewModelTests : IDisposable
         _player.Deband = true;
         _player.LoopFile = true;
         _player.Scale = "lanczos";
+        Assert.Equal("auto", _player.Client.GetPropertyString("tone-mapping"));
+        _player.ToneMapping = "st2094-40";
         _player.HardwareDecoding = "no";
         _player.Interpolation = true;
         _player.VideoSync = "display-resample";
@@ -136,6 +138,7 @@ public sealed class PlayerViewModelTests : IDisposable
         Assert.True(client.GetPropertyBool("deband"));
         Assert.Equal("inf", client.GetPropertyString("loop-file"));
         Assert.Equal("lanczos", client.GetPropertyString("scale"));
+        Assert.Equal("st2094-40", client.GetPropertyString("tone-mapping"));
         Assert.Equal("no", client.GetPropertyString("hwdec"));
         Assert.True(client.GetPropertyBool("interpolation"));
         Assert.Equal("display-resample", client.GetPropertyString("video-sync"));
@@ -151,6 +154,7 @@ public sealed class PlayerViewModelTests : IDisposable
         var settings = saved.Load();
         Assert.Equal("Software", settings.Backend);
         Assert.Equal("gpu", settings.NativeVo);
+        Assert.Equal("st2094-40", settings.ToneMapping);
         Assert.Equal(42, settings.Volume);
         Assert.Equal(0.5, settings.Speed);
         Assert.True(settings.ShowSettings);
@@ -165,14 +169,17 @@ public sealed class PlayerViewModelTests : IDisposable
         store.ScheduleSave(new()
         {
             Backend = "UnknownBackend", NativeVo = "gpu", Volume = 77, Speed = 1.5, Muted = true,
-            KeepOpen = false, LoopFile = true, Scale = "lanczos", Deband = true, HardwareDecoding = "no"
+            KeepOpen = false, LoopFile = true, Scale = "lanczos", Deband = true, HardwareDecoding = "no",
+            ToneMapping = "bt.2390"
         });
         store.Flush();
         using var reopened = new PlayerViewModel<TestBackend>(_ui, new FilePicker(Clip), store);
         Assert.Equal(TestBackend.Auto, reopened.SelectedBackend);
         Assert.Equal("gpu", reopened.NativeVo);
+        Assert.Equal("bt.2390", reopened.ToneMapping);
         var client = reopened.Client;
         Assert.Equal("libmpv", client.GetPropertyString("options/vo"));
+        Assert.Equal("bt.2390", client.GetPropertyString("tone-mapping"));
         Assert.Equal(0, client.GetPropertyInt64("osd-level"));
         Assert.Equal(77, client.GetPropertyDouble("volume"));
         Assert.Equal(1.5, client.GetPropertyDouble("speed"));
@@ -191,9 +198,12 @@ public sealed class PlayerViewModelTests : IDisposable
         _player.Muted = true;
         _player.Deband = true;
         _player.Volume = 3;
+        _player.ToneMapping = "spline";
         _player.ShowSettings = true;
         _player.ResetSettingsCommand.Execute(null);
         Assert.Equal(TestBackend.Auto, _player.SelectedBackend);
+        Assert.Equal("auto", _player.ToneMapping);
+        Assert.Equal("auto", _player.Client.GetPropertyString("tone-mapping"));
         Assert.False(_player.ShowSettings);
         Assert.False(_player.Client.GetPropertyBool("deband"));
         Assert.False(_player.Client.GetPropertyBool("mute"));

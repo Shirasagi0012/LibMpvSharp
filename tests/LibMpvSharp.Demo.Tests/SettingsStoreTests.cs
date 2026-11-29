@@ -15,7 +15,7 @@ public sealed class SettingsStoreTests : IDisposable
         {
             Backend = "Software", NativeVo = "gpu", HardwareDecoding = "no", Volume = 83.5, Muted = true,
             Speed = 1.25, LoopFile = true, KeepOpen = false, Deband = true, Interpolation = true,
-            Scale = "lanczos", VideoSync = "display-resample", AudioPitchCorrection = false,
+            Scale = "lanczos", ToneMapping = "st2094-40", VideoSync = "display-resample", AudioPitchCorrection = false,
             ShowStats = true, ShowSettings = true, LastFilePath = "媒体/clip.y4m"
         };
         using var store = new SettingsStore(SettingsPath);

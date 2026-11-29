@@ -27,7 +27,8 @@ public sealed partial class WindowsPlaybackTests
             await WaitReady(view, backend);
             var originalTrc = client.GetPropertyString("target-trc");
             var originalWhite = client.GetPropertyString("hdr-reference-white");
-            client.SetProperty("tone-mapping", "reinhard");
+            // The numeric ladder expectations below describe the BT.2390 curve.
+            client.SetProperty("tone-mapping", "bt.2390");
             client.SetProperty("pause", true);
             var volume = window.PlatformImpl?.TryGetFeature<IPlatformSurfaceColorVolumeFeature>()?.PreferredColorVolume;
             var hdrFile = Path.Combine(AppContext.BaseDirectory, "Media", "hdr10-ladder.mkv");
@@ -70,11 +71,14 @@ public sealed partial class WindowsPlaybackTests
                     readback.InvalidateVisual();
                     return readback.Pixels?[3] is { X: > 1, Y: < 0, Z: < 0 };
                 }, "signed BT.2020 red", view);
+                client.SetProperty("tone-mapping", "st2094-40");
                 view.HdrMode = MpvHdrMode.Sdr;
-                await Until(() => view.IsReady && !view.IsHdrOutputActive && client.GetPropertyString("tone-mapping") == "reinhard",
+                await Until(() => view.IsReady && !view.IsHdrOutputActive,
                     "forced SDR on the paused HDR source", view);
+                Assert.Equal("st2094-40", client.GetPropertyString("tone-mapping"));
                 view.HdrMode = MpvHdrMode.Auto;
                 await Until(() => view.IsHdrOutputActive, "HDR after restoring Auto", view);
+                Assert.Equal("st2094-40", client.GetPropertyString("tone-mapping"));
                 await Task.Run(() => client.Command("loadfile", Path.Combine(AppContext.BaseDirectory, "Media", "hlg-ladder.mkv")));
                 try
                 {
@@ -100,12 +104,13 @@ public sealed partial class WindowsPlaybackTests
                     return readback.Pixels is { } pixels && pixels[0].X < .3 && pixels[6].X > .5;
                 }, "tone-mapped SDR ladder", view);
                 Assert.False(view.IsHdrOutputActive);
-                Assert.Equal("reinhard", client.GetPropertyString("tone-mapping"));
+                Assert.Equal("bt.2390", client.GetPropertyString("tone-mapping"));
             }
 
+            var selectedCurve = client.GetPropertyString("tone-mapping");
             await Task.Run(() => client.Command("loadfile", sdrFile));
-            await Until(() => !view.IsHdrOutputActive && client.GetPropertyString("tone-mapping") == "reinhard",
-                "SDR settings to be restored", view);
+            await Until(() => !view.IsHdrOutputActive, "SDR settings to be restored", view);
+            Assert.Equal(selectedCurve, client.GetPropertyString("tone-mapping"));
             Assert.Equal(originalTrc, client.GetPropertyString("target-trc"));
             Assert.Equal(originalWhite, client.GetPropertyString("hdr-reference-white"));
             await CheckColorBars(view);

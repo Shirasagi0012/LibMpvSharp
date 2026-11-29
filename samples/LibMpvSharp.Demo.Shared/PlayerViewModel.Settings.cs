@@ -80,6 +80,12 @@ public partial class PlayerViewModel<TBackend>
         set => UpdateSettings(_settings with { Scale = value });
     }
 
+    public string ToneMapping
+    {
+        get => _settings.ToneMapping;
+        set => UpdateSettings(_settings with { ToneMapping = value });
+    }
+
     public string VideoSync
     {
         get => _settings.VideoSync;
@@ -149,6 +155,8 @@ public partial class PlayerViewModel<TBackend>
             Apply("interpolation", YesNo(current.Interpolation));
         if (current.Scale != previous?.Scale)
             Apply("scale", current.Scale);
+        if (current.ToneMapping != (previous?.ToneMapping ?? "auto"))
+            Apply("tone-mapping", current.ToneMapping);
         if (current.VideoSync != previous?.VideoSync)
             Apply("video-sync", current.VideoSync);
         if (current.AudioPitchCorrection != previous?.AudioPitchCorrection)

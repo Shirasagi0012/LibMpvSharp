@@ -187,7 +187,6 @@ internal sealed class HdrOptions(MpvClient client) : IDisposable
             Set("target-trc", "scrgb");
             Set("target-gamut", "bt.2020");
             Set("video-output-levels", "full");
-            Set("tone-mapping", "bt.2390");
             Set("inverse-tone-mapping", "no");
             // Avalonia will perform the final display transform.
             if (client.TryGetPropertyString("icc-profile", out var profile) && profile.Length != 0)
