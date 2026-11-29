@@ -32,7 +32,7 @@ Register custom stream protocols on the player. They remain available to later c
 
 The rendering host must dispose the active render context before closing the player. Closing a player with a live renderer throws and can be retried after release. For OpenGL, keep the original GL context current during disposal. If it has already been lost, the host cannot safely free that renderer and the native core stays allocated.
 
-In Avalonia and WPF, bind the view's `Player` property. Avalonia hosts can await `view.DetachAsync()` while the UI dispatcher is running to know when rendering resources have been released. Inside a client event handler, use `DisposeAsync` and yield back to the event pump so it can finish the current callback.
+In Avalonia and WPF, bind the view's `Player` property. Avalonia hosts can await `view.DetachAsync()` while the UI dispatcher is running to release the view's rendering resources before handing the player to another view or disposing it. When an Avalonia view unbinds a player with video enabled, it switches the player to mpv's `null` video output and restores the selected track. Playback can continue without a visible video surface. Inside a client event handler, use `DisposeAsync` and yield back to the event pump so it can finish the current callback.
 
 ## Build and Run
 

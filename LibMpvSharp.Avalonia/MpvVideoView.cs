@@ -57,8 +57,8 @@ public sealed class MpvVideoView : Control
     {
         Dispatcher.UIThread.VerifyAccess();
         SetCurrentValue(PlayerProperty, null);
-        if (!_scheduled)
-            return _presenter != null && _error != null ? Task.FromException(_error) : Task.CompletedTask;
+        if (!_scheduled && _client != null) Schedule();
+        if (!_scheduled) return Task.CompletedTask;
         return (_detaching ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
     }
     public MpvAvaloniaBackend Backend { get => GetValue(BackendProperty); set => SetValue(BackendProperty, value); }
@@ -197,28 +197,26 @@ public sealed class MpvVideoView : Control
         // Keep pumping the window dispatcher while mpv switches VOs (Win32 can send synchronous messages).
         try
         {
-            if (_suspendedTrack == null && old is { Client.IsDisposed: false })
-                _suspendedTrack = await Task.Run(() => SuspendVideo(old.Client));
-        }
-        finally
-        {
             try
             {
-                if (old != null) await ReleasePresenterAsync(old);
-                if (_client != null && _client.Player != Player) await ResumeVideo();
+                if (_suspendedTrack == null && old is { Client.IsDisposed: false })
+                    _suspendedTrack = await Task.Run(() => SuspendVideo(old.Client));
             }
             finally
             {
-                if (_client != null && _client.Player != Player)
-                {
-                    var previousClient = _client;
-                    _client = null;
-                    _suspendedTrack = null;
-                    await previousClient.DisposeAsync();
-                }
-                SetAndRaise(IsReadyProperty, ref _ready, false);
-                SetAndRaise(ActiveBackendProperty, ref _active, null);
+                if (old != null) await ReleasePresenterAsync(old);
             }
+            if (_client != null && _client.Player != Player)
+            {
+                await ResumeVideo(useNullOutput: true);
+                await _client.DisposeAsync();
+                _client = null;
+            }
+        }
+        finally
+        {
+            SetAndRaise(IsReadyProperty, ref _ready, false);
+            SetAndRaise(ActiveBackendProperty, ref _active, null);
         }
         token.ThrowIfCancellationRequested();
         // A detached view keeps its client's selection suspended until a replacement VO exists.
@@ -298,10 +296,14 @@ public sealed class MpvVideoView : Control
         _presenter = null;
     }
 
-    private async Task ResumeVideo()
+    private async Task ResumeVideo(bool useNullOutput = false)
     {
-        if (_suspendedTrack is { } track && _client is { IsDisposed: false } client)
-            await Task.Run(() => client.SetProperty("vid", track));
+        if (_suspendedTrack is { } track && track != "no" && _client is { IsDisposed: false } client)
+            await Task.Run(() =>
+            {
+                if (useNullOutput) client.SetProperty("vo", "null");
+                client.SetProperty("vid", track);
+            });
         _suspendedTrack = null;
     }
 

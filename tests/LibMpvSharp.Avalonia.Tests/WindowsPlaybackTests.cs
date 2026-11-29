@@ -116,6 +116,44 @@ public sealed partial class WindowsPlaybackTests(WindowsDesktop desktop) : IClas
         WithWindow(MpvAvaloniaBackend.Auto, ExerciseSwitching));
 
     [WindowsDesktopFact]
+    public Task HandsPausedPlayerToAnotherView() => desktop.Run(() =>
+        WithWindow(MpvAvaloniaBackend.CompositionSurface, async (window, view, client, path) =>
+        {
+            await WaitReady(view, MpvAvaloniaBackend.CompositionSurface);
+            client.SetProperty("pause", true);
+            await Task.Run(() => client.Command("loadfile", path));
+            await CheckColorBars(view);
+            var track = client.GetPropertyString("vid");
+            client.SetProperty("vid", track);
+            await Task.Run(() => client.Command("seek", "4", "absolute+exact"));
+            await CheckColorBars(view, secondPattern: true);
+            var position = client.GetPropertyDouble("time-pos");
+
+            await view.DetachAsync();
+            Assert.Equal(path, client.GetPropertyString("path"));
+            Assert.Equal("null", client.GetPropertyString("current-vo"));
+            Assert.Equal(track, client.GetPropertyString("options/vid"));
+            Assert.Equal(track, client.GetPropertyString("vid"));
+            Assert.InRange(client.GetPropertyDouble("time-pos"), position - 0.04, position + 0.04);
+
+            client.SetProperty("vid", "auto");
+            var next = new MpvVideoView { Backend = MpvAvaloniaBackend.CompositionSurface, Player = client.Player };
+            window.Content = next;
+            try
+            {
+                await WaitReady(next, MpvAvaloniaBackend.CompositionSurface);
+                await CheckColorBars(next, secondPattern: true);
+                Assert.Equal("auto", client.GetPropertyString("options/vid"));
+                Assert.Equal(track, client.GetPropertyString("vid"));
+                Assert.True(client.GetPropertyBool("pause"));
+                Assert.InRange(client.GetPropertyDouble("time-pos"), position - 0.04, position + 0.04);
+                client.SetProperty("pause", false);
+                await Until(() => client.GetPropertyDouble("time-pos") > position + 0.1, "handed-off playback to advance", next);
+            }
+            finally { await next.DetachAsync(); }
+        }));
+
+    [WindowsDesktopFact]
     public Task DetachCompletesWhileSkiaIsStillStarting() => desktop.Run(() =>
         WithWindow(MpvAvaloniaBackend.SkiaCustomVisual, async (_, view, client, _) =>
         {
