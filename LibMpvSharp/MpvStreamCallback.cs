@@ -28,8 +28,8 @@ public interface IMpvCustomStream : IDisposable
     long? Size { get; }
 
     /// <summary>
-    /// Called from a separate thread to interrupt an in-flight <see cref="Read"/> or <see cref="Seek"/>.
-    /// Implementations must be thread-safe and non-blocking.
+    /// Called at most once on a worker thread to interrupt an in-flight <see cref="Read"/> or <see cref="Seek"/>.
+    /// Return promptly. The stream is disposed after this callback returns.
     /// </summary>
     void Cancel();
 }
@@ -39,9 +39,6 @@ internal sealed class ManagedStreamAdapter : IMpvCustomStream
     private readonly Stream _stream;
     private readonly CancellationTokenSource? _cts;
     private readonly bool _leaveOpen;
-    private readonly Lock _cancelLock = new();
-    private int _canceled;
-    private int _disposed;
 
     public ManagedStreamAdapter(Stream stream, CancellationTokenSource? cts, bool leaveOpen)
     {
@@ -54,13 +51,13 @@ internal sealed class ManagedStreamAdapter : IMpvCustomStream
         _leaveOpen = leaveOpen;
     }
 
-    public bool CanSeek => Volatile.Read(ref _disposed) == 0 && _stream.CanSeek;
+    public bool CanSeek => _stream.CanSeek;
 
     public long? Size
     {
         get
         {
-            if (Volatile.Read(ref _disposed) != 0 || !_stream.CanSeek)
+            if (!_stream.CanSeek)
                 return null;
 
             try
@@ -78,64 +75,23 @@ internal sealed class ManagedStreamAdapter : IMpvCustomStream
         }
     }
 
-    public int Read(Span<byte> buffer)
-    {
-        if (Volatile.Read(ref _canceled) != 0 || Volatile.Read(ref _disposed) != 0)
-            return -1;
-
-        return _stream.Read(buffer);
-    }
+    public int Read(Span<byte> buffer) => _stream.Read(buffer);
 
     public long Seek(long offset)
     {
-        if (Volatile.Read(ref _canceled) != 0 || Volatile.Read(ref _disposed) != 0)
-            return (long)mpv_error.MPV_ERROR_GENERIC;
-
         if (!_stream.CanSeek)
             return (long)mpv_error.MPV_ERROR_UNSUPPORTED;
 
         return _stream.Seek(offset, SeekOrigin.Begin);
     }
 
-    public void Cancel()
-    {
-        Volatile.Write(ref _canceled, 1);
-
-        CancellationTokenSource? cts;
-        lock (_cancelLock)
-        {
-            if (Volatile.Read(ref _disposed) != 0)
-                return;
-
-            cts = _cts;
-        }
-
-        if (cts is null)
-            return;
-
-        try
-        {
-            cts.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
+    public void Cancel() => _cts?.Cancel();
 
     public void Dispose()
     {
-        CancellationTokenSource? ctsToDispose;
-        lock (_cancelLock)
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                return;
-
-            ctsToDispose = _cts;
-        }
-
         try
         {
-            ctsToDispose?.Dispose();
+            _cts?.Dispose();
         }
         finally
         {
@@ -154,16 +110,23 @@ internal static unsafe class MpvStreamCallbackBridge
 
     internal sealed class StreamInstance(IMpvCustomStream stream)
     {
+        private enum State { Open, Cancelling, Closed }
+
         private readonly Lock _stateLock = new();
-        private bool _closed;
+        private volatile State _state;
+        private Task? _cancellation;
 
         public int Read(Span<byte> buffer)
         {
+            if (_state != State.Open)
+                return -1;
+            if (buffer.IsEmpty)
+                return 0;
             int count = stream.Read(buffer);
             return count >= 0 && count <= buffer.Length ? count : -1;
         }
 
-        public long Seek(long offset) => stream.Seek(offset);
+        public long Seek(long offset) => _state == State.Open ? stream.Seek(offset) : (long)mpv_error.MPV_ERROR_GENERIC;
 
         public long GetSize() => stream.Size ?? (long)mpv_error.MPV_ERROR_UNSUPPORTED;
 
@@ -171,24 +134,35 @@ internal static unsafe class MpvStreamCallbackBridge
         {
             lock (_stateLock)
             {
-                if (_closed)
+                if (_state != State.Open)
                     return;
 
-                stream.Cancel();
+                // libmpv holds its cancellation lock here. User code must run elsewhere.
+                _state = State.Cancelling;
+                _cancellation = Task.Run(stream.Cancel);
             }
         }
 
         public void Close()
         {
+            Task? cancellation;
             lock (_stateLock)
             {
-                if (_closed)
+                if (_state == State.Closed)
                     return;
 
-                _closed = true;
+                _state = State.Closed;
+                cancellation = _cancellation;
             }
 
-            stream.Dispose();
+            try
+            {
+                cancellation?.GetAwaiter().GetResult();
+            }
+            finally
+            {
+                stream.Dispose();
+            }
         }
     }
 
@@ -220,8 +194,8 @@ internal static unsafe class MpvStreamCallbackBridge
             long streamId = Interlocked.Increment(ref s_nextStreamId);
             if (!ActiveStreams.TryAdd(streamId, instance))
             {
-                instance.Close();
                 customStream = null;
+                instance.Close();
                 return (int)mpv_error.MPV_ERROR_LOADING_FAILED;
             }
 
@@ -257,10 +231,7 @@ internal static unsafe class MpvStreamCallbackBridge
             if (!ActiveStreams.TryGetValue((long)cookie, out StreamInstance? instance))
                 return -1;
 
-            if (nbytes == 0)
-                return 0;
-
-            if (buffer is null)
+            if (buffer is null && nbytes != 0)
                 return -1;
 
             int count = (int)Math.Min(nbytes, int.MaxValue);
