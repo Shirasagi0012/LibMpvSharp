@@ -18,7 +18,10 @@ public sealed unsafe class MpvOpenGlRenderContext : MpvRenderContext
         _procAddressHandle = procAddressHandle;
     }
 
-    public void Render(in MpvOpenGlRenderTarget target, in MpvRenderFrameOptions options = default)
+    /// <summary>Sets the display profile used when mpv's icc-profile-auto option is enabled. An empty span clears it.</summary>
+    public void SetIccProfile(ReadOnlySpan<byte> iccProfile) => SetGpuIccProfile(iccProfile);
+
+    public void Render(in MpvOpenGlRenderTarget target, in MpvGpuRenderFrameOptions options = default)
     {
         if (target.Framebuffer < 0)
             throw new ArgumentOutOfRangeException(nameof(target), target.Framebuffer, "Framebuffer index cannot be negative.");
@@ -27,9 +30,6 @@ public sealed unsafe class MpvOpenGlRenderContext : MpvRenderContext
         if (target.Height <= 0)
             throw new ArgumentOutOfRangeException(nameof(target), target.Height, "Render target height must be positive.");
 
-        ValidateFrameOptions(in options);
-
-        using NativeOperationScope op = EnterNativeOperation();
         var fbo = new mpv_opengl_fbo
         {
             fbo = target.Framebuffer,
@@ -38,22 +38,7 @@ public sealed unsafe class MpvOpenGlRenderContext : MpvRenderContext
             internal_format = target.InternalFormat,
         };
 
-        int flipY = 0;
-        int depth = 0;
-        int block = 1;
-
-        mpv_render_param* parameters = stackalloc mpv_render_param[5];
-        int index = 0;
-        parameters[index++] = new mpv_render_param
-        {
-            type = mpv_render_param_type.MPV_RENDER_PARAM_OPENGL_FBO,
-            data = &fbo,
-        };
-        index = AppendCommonFrameParams(parameters, index, in options, &flipY, &depth, &block);
-        parameters[index] = default;
-
-        int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
-        MpvException.ThrowIfFailed(rc, nameof(Render));
+        RenderGpuFrame(mpv_render_param_type.MPV_RENDER_PARAM_OPENGL_FBO, &fbo, in options);
     }
 
     private protected override void DisposeBackendResources()
@@ -95,35 +80,16 @@ public sealed unsafe class MpvD3d11RenderContext : MpvRenderContext
     {
     }
 
-    public void Render(in MpvD3d11RenderTarget target, in MpvRenderFrameOptions options = default)
+    /// <inheritdoc cref="MpvOpenGlRenderContext.SetIccProfile"/>
+    public void SetIccProfile(ReadOnlySpan<byte> iccProfile) => SetGpuIccProfile(iccProfile);
+
+    public void Render(in MpvD3d11RenderTarget target, in MpvGpuRenderFrameOptions options = default)
     {
         if (target.Texture == 0)
             throw new ArgumentException("ID3D11Texture2D pointer cannot be zero.", nameof(target));
 
-        ValidateFrameOptions(in options);
-
-        using NativeOperationScope op = EnterNativeOperation();
-        var fbo = new mpv_d3d11_fbo
-        {
-            tex = (void*)target.Texture,
-        };
-
-        int flipY = 0;
-        int depth = 0;
-        int block = 1;
-
-        mpv_render_param* parameters = stackalloc mpv_render_param[5];
-        int index = 0;
-        parameters[index++] = new mpv_render_param
-        {
-            type = mpv_render_param_type.MPV_RENDER_PARAM_D3D11_FBO,
-            data = &fbo,
-        };
-        index = AppendCommonFrameParams(parameters, index, in options, &flipY, &depth, &block);
-        parameters[index] = default;
-
-        int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
-        MpvException.ThrowIfFailed(rc, nameof(Render));
+        var fbo = new mpv_d3d11_fbo { tex = (void*)target.Texture };
+        RenderGpuFrame(mpv_render_param_type.MPV_RENDER_PARAM_D3D11_FBO, &fbo, in options);
     }
 }
 
@@ -137,12 +103,13 @@ public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
     {
     }
 
-    public void Render(in MpvSoftwareRenderTarget target, in MpvRenderFrameOptions options = default)
+    public void Render(in MpvSoftwareRenderTarget target, bool disableTargetTimeBlocking = false)
     {
         if (target.Buffer == 0)
             throw new ArgumentException("Target buffer pointer cannot be zero.", nameof(target));
 
-        RenderCore(target.Width, target.Height, target.Stride, target.PixelFormat, (void*)target.Buffer, in options);
+        ValidateGeometry(target.Width, target.Height, target.Stride, target.PixelFormat);
+        RenderCore(target.Width, target.Height, target.Stride, target.PixelFormat, (void*)target.Buffer, disableTargetTimeBlocking);
     }
 
     public void Render(
@@ -151,7 +118,7 @@ public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
         int stride,
         MpvSoftwarePixelFormat pixelFormat,
         Span<byte> destination,
-        in MpvRenderFrameOptions options = default)
+        bool disableTargetTimeBlocking = false)
     {
         ValidateGeometry(width, height, stride, pixelFormat);
 
@@ -160,7 +127,7 @@ public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
             throw new ArgumentException($"Destination buffer must be at least {requiredBytes} bytes.", nameof(destination));
 
         fixed (byte* bufferPtr = destination)
-            RenderCore(width, height, stride, pixelFormat, bufferPtr, in options);
+            RenderCore(width, height, stride, pixelFormat, bufferPtr, disableTargetTimeBlocking);
     }
 
     private void RenderCore(
@@ -169,55 +136,29 @@ public sealed unsafe class MpvSoftwareRenderContext : MpvRenderContext
         int stride,
         MpvSoftwarePixelFormat pixelFormat,
         void* buffer,
-        in MpvRenderFrameOptions options)
+        bool disableTargetTimeBlocking)
     {
-        ValidateGeometry(width, height, stride, pixelFormat);
         ValidateBufferAlignment(buffer, pixelFormat);
-        ValidateFrameOptions(in options);
 
         using NativeOperationScope op = EnterNativeOperation();
         int* size = stackalloc int[2];
         size[0] = width;
         size[1] = height;
         nuint nativeStride = (nuint)stride;
-        int block = 0;
+        int block = disableTargetTimeBlocking ? 0 : 1;
 
         ReadOnlySpan<byte> formatUtf8 = GetNativeFormatUtf8(pixelFormat);
         fixed (byte* formatPtr = formatUtf8)
         {
-            mpv_render_param* parameters = stackalloc mpv_render_param[6];
-            int index = 0;
-            parameters[index++] = new mpv_render_param
+            mpv_render_param* parameters = stackalloc mpv_render_param[]
             {
-                type = mpv_render_param_type.MPV_RENDER_PARAM_SW_SIZE,
-                data = size,
+                new() { type = mpv_render_param_type.MPV_RENDER_PARAM_SW_SIZE, data = size },
+                new() { type = mpv_render_param_type.MPV_RENDER_PARAM_SW_FORMAT, data = formatPtr },
+                new() { type = mpv_render_param_type.MPV_RENDER_PARAM_SW_STRIDE, data = &nativeStride },
+                new() { type = mpv_render_param_type.MPV_RENDER_PARAM_SW_POINTER, data = buffer },
+                new() { type = mpv_render_param_type.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data = &block },
+                default,
             };
-            parameters[index++] = new mpv_render_param
-            {
-                type = mpv_render_param_type.MPV_RENDER_PARAM_SW_FORMAT,
-                data = formatPtr,
-            };
-            parameters[index++] = new mpv_render_param
-            {
-                type = mpv_render_param_type.MPV_RENDER_PARAM_SW_STRIDE,
-                data = &nativeStride,
-            };
-            parameters[index++] = new mpv_render_param
-            {
-                type = mpv_render_param_type.MPV_RENDER_PARAM_SW_POINTER,
-                data = buffer,
-            };
-
-            if (options.DisableTargetTimeBlocking)
-            {
-                parameters[index++] = new mpv_render_param
-                {
-                    type = mpv_render_param_type.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                    data = &block,
-                };
-            }
-
-            parameters[index] = default;
 
             int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
             MpvException.ThrowIfFailed(rc, nameof(Render));

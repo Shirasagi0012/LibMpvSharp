@@ -36,8 +36,6 @@ public sealed class MpvRenderContextTests
                 render.Render(4, 4, 16, MpvSoftwarePixelFormat.Bgr0, buffer.AsSpan(0, 32))); // buffer too short
             Assert.Throws<ArgumentException>(() =>
                 render.Render(new MpvSoftwareRenderTarget(4, 4, 16, MpvSoftwarePixelFormat.Bgr0, 0)));
-            Assert.Throws<ArgumentOutOfRangeException>(() =>
-                render.Render(4, 4, 16, MpvSoftwarePixelFormat.Bgr0, buffer, new MpvRenderFrameOptions { Depth = -1 }));
         }
 
         // After disposing first context, creating a new render context succeeds
@@ -87,13 +85,13 @@ public sealed class MpvRenderContextTests
         await registration.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Next frame info and idle render / skip / report swap
-        Assert.True(render.TryGetNextFrameInfo(out MpvRenderFrameInfo frameInfo));
+        MpvRenderFrameInfo frameInfo = render.GetNextFrameInfo();
         Assert.False(frameInfo.HasFrame);
         Assert.Equal(0, frameInfo.TargetTimeMicroseconds);
 
         _ = render.Update();
         byte[] buffer = new byte[16 * 4 * 16];
-        render.Render(16, 16, 16 * 4, MpvSoftwarePixelFormat.Bgr0, buffer, new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+        render.Render(16, 16, 16 * 4, MpvSoftwarePixelFormat.Bgr0, buffer, disableTargetTimeBlocking: true);
         render.SkipRender(disableTargetTimeBlocking: true);
         render.ReportSwap();
 
@@ -110,6 +108,7 @@ public sealed class MpvRenderContextTests
         render.Dispose(); // idempotent
         Assert.True(render.IsDisposed);
         Assert.Throws<ObjectDisposedException>(() => render.Update());
+        Assert.Throws<ObjectDisposedException>(() => render.GetNextFrameInfo());
         await player.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(player.IsDisposed);
     }
@@ -176,7 +175,7 @@ public sealed class MpvRenderContextTests
         }
 
         Assert.True(hasFrame, "Timed out waiting for software renderer frame.");
-        Assert.True(render.TryGetNextFrameInfo(out MpvRenderFrameInfo info));
+        MpvRenderFrameInfo info = render.GetNextFrameInfo();
         Assert.True(info.HasFrame);
         Assert.InRange(info.TargetTimeMicroseconds, loadStartUs, client.GetTimeMicroseconds() + 1_000_000);
 
@@ -191,7 +190,7 @@ public sealed class MpvRenderContextTests
             stride,
             MpvSoftwarePixelFormat.Bgr0,
             pixels,
-            new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+            disableTargetTimeBlocking: true);
         render.ReportSwap();
 
         // Sample center pixel in bgr0 format: B ~ 0, G ~ 0, R ~ 255
@@ -299,7 +298,7 @@ public sealed class MpvRenderContextTests
                 if (stop.IsCancellationRequested) return;
                 if ((render.Update() & MpvRenderUpdateFlags.Frame) == 0) continue;
                 render.Render(16, 16, 16 * 4, MpvSoftwarePixelFormat.Bgr0, pixels,
-                    new() { DisableTargetTimeBlocking = true });
+                    disableTargetTimeBlocking: true);
                 if (pixels[2] > 200 && pixels[1] < 30) redFrame.TrySetResult();
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -427,7 +426,7 @@ public sealed class MpvRenderContextTests
                 try
                 {
                     _ = render.Update();
-                    render.Render(width, height, stride, MpvSoftwarePixelFormat.Bgr0, buffer, new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+                    render.Render(width, height, stride, MpvSoftwarePixelFormat.Bgr0, buffer, disableTargetTimeBlocking: true);
                     if (Interlocked.Increment(ref completedIterations) == 3)
                         workerStarted.TrySetResult();
                 }
@@ -475,7 +474,7 @@ public sealed class MpvRenderContextTests
 
             // Aligned 32-bit buffer succeeds
             render.Render(8, 8, 8 * 4, MpvSoftwarePixelFormat.Bgr0, raw.AsSpan(alignedOffset, 8 * 4 * 8),
-                new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+                disableTargetTimeBlocking: true);
 
             // Rgb24 rejects stride not divisible by 3 (e.g. 25 for width 8 -> 24 min, 25 % 3 != 0)
             Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -483,7 +482,7 @@ public sealed class MpvRenderContextTests
 
             // Rgb24 allows 1-byte start address alignment with stride divisible by 3
             render.Render(8, 8, 24, MpvSoftwarePixelFormat.Rgb24, raw.AsSpan(unalignedOffset, 24 * 8),
-                new MpvRenderFrameOptions { DisableTargetTimeBlocking = true });
+                disableTargetTimeBlocking: true);
         }
     }
 

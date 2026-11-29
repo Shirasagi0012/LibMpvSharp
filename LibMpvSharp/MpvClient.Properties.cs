@@ -13,7 +13,7 @@ public sealed unsafe partial class MpvClient
     }
 
     public bool TryGetPropertyBool(string name, out bool value) =>
-        TryGetPropertyBoolCore(name, out value) >= 0;
+        IsPropertyAvailable(TryGetPropertyBoolCore(name, out value), name);
 
     public long GetPropertyInt64(string name)
     {
@@ -23,7 +23,7 @@ public sealed unsafe partial class MpvClient
     }
 
     public bool TryGetPropertyInt64(string name, out long value) =>
-        TryGetPropertyInt64Core(name, out value) >= 0;
+        IsPropertyAvailable(TryGetPropertyInt64Core(name, out value), name);
 
     public double GetPropertyDouble(string name)
     {
@@ -33,7 +33,7 @@ public sealed unsafe partial class MpvClient
     }
 
     public bool TryGetPropertyDouble(string name, out double value) =>
-        TryGetPropertyDoubleCore(name, out value) >= 0;
+        IsPropertyAvailable(TryGetPropertyDoubleCore(name, out value), name);
 
     public string GetPropertyString(string name)
     {
@@ -43,7 +43,7 @@ public sealed unsafe partial class MpvClient
     }
 
     public bool TryGetPropertyString(string name, [NotNullWhen(true)] out string? value) =>
-        TryGetPropertyStringCore(name, mpv_format.MPV_FORMAT_STRING, out value) >= 0;
+        IsPropertyAvailable(TryGetPropertyStringCore(name, mpv_format.MPV_FORMAT_STRING, out value), name);
 
     public string GetPropertyOsdString(string name)
     {
@@ -53,7 +53,7 @@ public sealed unsafe partial class MpvClient
     }
 
     public bool TryGetPropertyOsdString(string name, [NotNullWhen(true)] out string? value) =>
-        TryGetPropertyStringCore(name, mpv_format.MPV_FORMAT_OSD_STRING, out value) >= 0;
+        IsPropertyAvailable(TryGetPropertyStringCore(name, mpv_format.MPV_FORMAT_OSD_STRING, out value), name);
 
     public MpvNode GetPropertyNode(string name)
     {
@@ -63,7 +63,7 @@ public sealed unsafe partial class MpvClient
     }
 
     public bool TryGetPropertyNode(string name, [NotNullWhen(true)] out MpvNode? value) =>
-        TryGetPropertyNodeCore(name, out value) >= 0;
+        IsPropertyAvailable(TryGetPropertyNodeCore(name, out value), name);
 
     public void SetProperty(string name, bool value)
     {
@@ -251,6 +251,15 @@ public sealed unsafe partial class MpvClient
             using (lease)
                 _ = NativeMethods.mpv_unobserve_property(lease.Pointer, observationId);
         }
+    }
+
+    private static bool IsPropertyAvailable(int result, string name)
+    {
+        if (result >= 0)
+            return true;
+        if ((MpvError)result is MpvError.PropertyNotFound or MpvError.PropertyUnavailable)
+            return false;
+        throw MpvException.FromErrorCode(result, $"GetProperty('{name}')");
     }
 
     private int TryGetPropertyBoolCore(string name, out bool value)

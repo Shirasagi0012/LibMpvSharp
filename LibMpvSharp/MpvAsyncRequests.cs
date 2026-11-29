@@ -123,10 +123,10 @@ internal sealed class PendingBoolPropertyMpvRequest : PendingMpvRequestBase<bool
     {
         var prop = (mpv_event_property*)rawEvent->data;
         if (prop is null || prop->format == mpv_format.MPV_FORMAT_NONE || prop->data is null)
-            throw MpvException.FromErrorCode((int)mpv_error.MPV_ERROR_PROPERTY_UNAVAILABLE);
+            throw new MpvException(MpvError.PropertyUnavailable);
 
         if (prop->format != expectedFormat)
-            throw MpvException.FromErrorCode((int)mpv_error.MPV_ERROR_PROPERTY_FORMAT);
+            throw new MpvException(MpvError.PropertyFormat);
 
         return prop;
     }

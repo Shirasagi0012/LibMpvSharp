@@ -95,32 +95,32 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
         Client.EndFile += OnEndFile;
         Client.VideoReconfig += OnReconfig;
         Client.AudioReconfig += OnReconfig;
-        _observations.Add(Client.ObservePropertyBool("pause", change => IsPaused = change.Value));
-        _observations.Add(Client.ObservePropertyBool("eof-reached", change => IsAtEof = change.Value));
-        _observations.Add(Client.ObservePropertyBool("idle-active", change => IsIdle = change.Value));
-        _observations.Add(Client.ObservePropertyBool("seekable", change => IsSeekable = change.Value));
-        _observations.Add(Client.ObservePropertyString("media-title", change => MediaTitle = change.Value));
-        _observations.Add(Client.ObservePropertyString("filename", change => FileName = change.Value));
-        _observations.Add(Client.ObservePropertyDouble("duration", change => Duration = change.Value));
+        _observations.Add(Client.ObservePropertyBool("pause", change => IsPaused = change.GetValueOrDefault(IsPaused)));
+        _observations.Add(Client.ObservePropertyBool("eof-reached", change => IsAtEof = change.GetValueOrDefault(false)));
+        _observations.Add(Client.ObservePropertyBool("idle-active", change => IsIdle = change.GetValueOrDefault(true)));
+        _observations.Add(Client.ObservePropertyBool("seekable", change => IsSeekable = change.GetValueOrDefault(false)));
+        _observations.Add(Client.ObservePropertyString("media-title", change => MediaTitle = change.GetValueOrDefault(null)));
+        _observations.Add(Client.ObservePropertyString("filename", change => FileName = change.GetValueOrDefault(null)));
+        _observations.Add(Client.ObservePropertyDouble("duration", change => Duration = change.GetValueOrDefault(0)));
         _observations.Add(Client.ObservePropertyDouble("time-pos", change =>
         {
             if (!IsSeeking)
-                Position = change.Value;
+                Position = change.GetValueOrDefault(0);
         }));
         _observations.Add(Client.ObservePropertyDouble("volume", change =>
         {
-            if (change.HasValue)
-                UpdateSettings(_settings with { Volume = change.Value }, nameof(Volume), fromClient: true);
+            if (change.TryGetValue(out double value))
+                UpdateSettings(_settings with { Volume = value }, nameof(Volume), fromClient: true);
         }));
         _observations.Add(Client.ObservePropertyBool("mute", change =>
         {
-            if (change.HasValue)
-                UpdateSettings(_settings with { Muted = change.Value }, nameof(Muted), fromClient: true);
+            if (change.TryGetValue(out bool value))
+                UpdateSettings(_settings with { Muted = value }, nameof(Muted), fromClient: true);
         }));
         _observations.Add(Client.ObservePropertyDouble("speed", change =>
         {
-            if (change.HasValue)
-                UpdateSettings(_settings with { Speed = change.Value }, nameof(Speed), fromClient: true);
+            if (change.TryGetValue(out double value))
+                UpdateSettings(_settings with { Speed = value }, nameof(Speed), fromClient: true);
         }));
     }
 

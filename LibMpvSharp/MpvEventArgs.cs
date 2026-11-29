@@ -2,16 +2,28 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace LibMpvSharp;
 
-public readonly record struct MpvPropertyChange<T>(
-    string Name,
-    bool HasValue,
-    T? Value)
+/// <summary>A property observation that may carry a value. libmpv omits the value when it cannot read the property.</summary>
+public readonly record struct MpvPropertyChange<T>(string Name) where T : notnull
 {
+    private readonly T? _value;
+
+    public MpvPropertyChange(string name, T value) : this(name)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        _value = value;
+        HasValue = true;
+    }
+
+    public bool HasValue { get; }
+
     public bool TryGetValue([MaybeNullWhen(false)] out T value)
     {
-        value = Value;
+        value = _value!;
         return HasValue;
     }
+
+    [return: NotNullIfNotNull(nameof(fallback))]
+    public T? GetValueOrDefault(T? fallback) => HasValue ? _value : fallback;
 }
 
 public sealed class MpvStartFileEventArgs : EventArgs

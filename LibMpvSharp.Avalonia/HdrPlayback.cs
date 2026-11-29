@@ -68,7 +68,7 @@ internal sealed class HdrPlayback : IDisposable
         _ancestors = [view, .. view.GetVisualAncestors()];
         _observation = presenter.Client.ObservePropertyNode("video-out-params", change =>
         {
-            var map = change.Value?.TryGetMap(out var fields) == true ? fields : null;
+            var map = change.TryGetValue(out var node) && node.TryGetMap(out var fields) ? fields : null;
             var hdr = map?.GetValueOrDefault("gamma")?.AsString() is "pq" or "hlg";
             var hasMaxCll = map?.GetValueOrDefault("max-cll")?.TryGetDouble(out var maxCll) == true && maxCll > 0;
             Dispatcher.UIThread.Post(() =>

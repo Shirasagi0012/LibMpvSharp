@@ -41,7 +41,8 @@ public abstract unsafe partial class MpvRenderContext : IDisposable
         NativeMethods.mpv_render_context_report_swap(op.Context);
     }
 
-    public bool TryGetNextFrameInfo(out MpvRenderFrameInfo frameInfo)
+    /// <summary>Queries the pending frame. <see cref="MpvRenderFrameInfo.HasFrame"/> is false when the queue is empty.</summary>
+    public MpvRenderFrameInfo GetNextFrameInfo()
     {
         using NativeOperationScope op = EnterNativeOperation();
         mpv_render_frame_info nativeInfo = default;
@@ -53,19 +54,14 @@ public abstract unsafe partial class MpvRenderContext : IDisposable
         };
 
         int rc = NativeMethods.mpv_render_context_get_info(op.Context, param);
-        if (rc < 0)
-        {
-            frameInfo = default;
-            return false;
-        }
+        MpvException.ThrowIfFailed(rc, nameof(GetNextFrameInfo));
 
         // The pinned libmpv copies vo_frame.pts (nanoseconds) into target_time.
         long targetTimeUs = nativeInfo.target_time / 1_000;
-        frameInfo = new MpvRenderFrameInfo((MpvRenderFrameInfoFlags)nativeInfo.flags, targetTimeUs);
-        return true;
+        return new MpvRenderFrameInfo((MpvRenderFrameInfoFlags)nativeInfo.flags, targetTimeUs);
     }
 
-    public void SetIccProfile(ReadOnlySpan<byte> iccProfile)
+    private protected void SetGpuIccProfile(ReadOnlySpan<byte> iccProfile)
     {
         using NativeOperationScope op = EnterNativeOperation();
         byte dummy = 0;
@@ -85,7 +81,7 @@ public abstract unsafe partial class MpvRenderContext : IDisposable
             };
 
             int rc = NativeMethods.mpv_render_context_set_parameter(op.Context, param);
-            MpvException.ThrowIfFailed(rc, nameof(SetIccProfile));
+            MpvException.ThrowIfFailed(rc, nameof(NativeMethods.mpv_render_context_set_parameter));
         }
     }
 
@@ -160,50 +156,24 @@ public abstract unsafe partial class MpvRenderContext : IDisposable
     {
     }
 
-    private protected static void ValidateFrameOptions(in MpvRenderFrameOptions options)
+    private protected void RenderGpuFrame(
+        mpv_render_param_type targetType, void* target, in MpvGpuRenderFrameOptions options)
     {
         if (options.Depth < 0)
             throw new ArgumentOutOfRangeException(nameof(options), options.Depth, "Surface depth cannot be negative.");
-    }
-
-    private protected static int AppendCommonFrameParams(
-        mpv_render_param* parameters,
-        int index,
-        in MpvRenderFrameOptions options,
-        int* flipYStorage,
-        int* depthStorage,
-        int* blockStorage)
-    {
-        if (options.FlipY)
+        using NativeOperationScope op = EnterNativeOperation();
+        int flipY = options.FlipY ? 1 : 0;
+        int depth = options.Depth;
+        int block = options.DisableTargetTimeBlocking ? 0 : 1;
+        mpv_render_param* parameters = stackalloc mpv_render_param[]
         {
-            *flipYStorage = 1;
-            parameters[index++] = new mpv_render_param
-            {
-                type = mpv_render_param_type.MPV_RENDER_PARAM_FLIP_Y,
-                data = flipYStorage,
-            };
-        }
-
-        if (options.Depth > 0)
-        {
-            *depthStorage = options.Depth;
-            parameters[index++] = new mpv_render_param
-            {
-                type = mpv_render_param_type.MPV_RENDER_PARAM_DEPTH,
-                data = depthStorage,
-            };
-        }
-
-        if (options.DisableTargetTimeBlocking)
-        {
-            *blockStorage = 0;
-            parameters[index++] = new mpv_render_param
-            {
-                type = mpv_render_param_type.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                data = blockStorage,
-            };
-        }
-
-        return index;
+            new() { type = targetType, data = target },
+            new() { type = mpv_render_param_type.MPV_RENDER_PARAM_FLIP_Y, data = &flipY },
+            new() { type = mpv_render_param_type.MPV_RENDER_PARAM_DEPTH, data = &depth },
+            new() { type = mpv_render_param_type.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data = &block },
+            default,
+        };
+        int rc = NativeMethods.mpv_render_context_render(op.Context, parameters);
+        MpvException.ThrowIfFailed(rc, nameof(NativeMethods.mpv_render_context_render));
     }
 }
