@@ -6,6 +6,37 @@ public sealed class MpvClientTerminationTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
+    [Fact]
+    public async Task PublishedPumpFaultWinsAgainstReplyCancellationAndSubmissionFailureBeforeCleanup()
+    {
+        var dispatcher = new QueuedTestDispatcher(throwOnPost: false);
+        await using MpvPlayer player = TestPlayer.Create();
+        await using MpvClient client = player.CreateClient(options: new() { EventDispatcher = dispatcher });
+        using var cancellation = new CancellationTokenSource();
+
+        Task<double> earlyReply = client.GetPropertyDoubleAsync("volume");
+        await dispatcher.RunUntilAsync(earlyReply);
+        Task<double> lateReply = client.GetPropertyDoubleAsync("volume");
+        Task<double> canceled = client.GetPropertyDoubleAsync("volume", cancellation.Token);
+        var dispatcherFailure = new InvalidOperationException("dispatcher failed");
+        Task submission = client.SubmitAsyncRequest(new PendingVoidMpvRequest(), _ =>
+        {
+            // Run the wakeup's fault publication separately from its deferred close.
+            client.RecordPumpFault(dispatcherFailure);
+            cancellation.Cancel();
+            return (int)MpvError.InvalidParameter;
+        }, default, false, "test");
+        await dispatcher.RunUntilAsync(lateReply);
+
+        Assert.True(await earlyReply >= 0);
+        Assert.All(new Task[] { lateReply, canceled, submission }, task =>
+        {
+            Assert.True(task.IsFaulted);
+            var failure = Assert.IsType<InvalidOperationException>(task.Exception.InnerException);
+            Assert.Same(dispatcherFailure, failure.InnerException);
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

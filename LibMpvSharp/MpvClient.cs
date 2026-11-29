@@ -234,8 +234,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            if (_pendingRequests.TryRemove(id, out IPendingMpvRequest? pending))
-                pending.Fail(ex);
+            TakePendingRequest(id)?.Fail(ex);
         }
 
         return request.Task;
@@ -243,7 +242,8 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
 
     internal void CancelPendingRequest(ulong id, CancellationToken cancellationToken, bool abortable)
     {
-        if (!_pendingRequests.TryRemove(id, out IPendingMpvRequest? request))
+        IPendingMpvRequest? request = TakePendingRequest(id);
+        if (request is null)
             return;
 
         try
@@ -259,6 +259,22 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
             request.Cancel(cancellationToken);
         }
     }
+
+    private IPendingMpvRequest? TakePendingRequest(ulong id)
+    {
+        if (!_pendingRequests.TryRemove(id, out IPendingMpvRequest? request))
+            return null;
+
+        // A wakeup can publish the cause before its cleanup worker reaches the pending requests.
+        if (Volatile.Read(ref _termination) is not { } termination)
+            return request;
+
+        request.Fail(termination.SourceException);
+        return null;
+    }
+
+    internal void RecordPumpFault(Exception exception) =>
+        RecordTermination(new InvalidOperationException("The event pump has faulted.", exception));
 
     private Exception RecordTermination(Exception reason)
     {
@@ -286,8 +302,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
             case mpv_event_id.MPV_EVENT_GET_PROPERTY_REPLY:
             case mpv_event_id.MPV_EVENT_SET_PROPERTY_REPLY:
             case mpv_event_id.MPV_EVENT_COMMAND_REPLY:
-                if (_pendingRequests.TryRemove(rawEvent->reply_userdata, out IPendingMpvRequest? request))
-                    request.CompleteFromNativeEvent(rawEvent);
+                TakePendingRequest(rawEvent->reply_userdata)?.CompleteFromNativeEvent(rawEvent);
                 break;
 
             case mpv_event_id.MPV_EVENT_PROPERTY_CHANGE:
@@ -490,7 +505,7 @@ public sealed unsafe partial class MpvClient : IDisposable, IAsyncDisposable
         public void RecordPumpFault(Exception exception)
         {
             if (_owner.TryGetTarget(out MpvClient? client))
-                client.RecordTermination(new InvalidOperationException("The event pump has faulted.", exception));
+                client.RecordPumpFault(exception);
         }
 
         public void OnPumpFaulted(Exception exception)
