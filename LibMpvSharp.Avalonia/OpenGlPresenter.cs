@@ -82,8 +82,9 @@ internal sealed class OpenGlPresenter(MpvVideoView view, MpvClient client) : Pre
 
         protected override void OnOpenGlLost()
         {
-            // Avalonia has already discarded the original GL context.
+            // Unregistering updates is safe after Avalonia has discarded the original GL context.
             _contextLost = true;
+            _context?.SetUpdateSignal(null);
             presenter.ReportError(new InvalidOperationException("The video OpenGL context was lost."));
         }
 
