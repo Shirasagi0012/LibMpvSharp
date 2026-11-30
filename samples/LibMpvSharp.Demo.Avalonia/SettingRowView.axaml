@@ -1,0 +1,147 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:s="using:LibMpvSharp.Demo.Shared.Settings" xmlns:local="using:LibMpvSharp.Demo.Avalonia"
+    x:Class="LibMpvSharp.Demo.Avalonia.SettingRowView" x:DataType="s:SettingRow">
+  <UserControl.Resources>
+    <DataTemplate x:Key="CollectionEditor" x:DataType="s:SettingRow">
+      <StackPanel Margin="0,5,0,3">
+        <ListBox ItemsSource="{Binding Entries}" SelectedIndex="{Binding EntryIndex, Mode=TwoWay}" MaxHeight="110" MinHeight="28"
+            AutomationProperties.Name="Ordered entries"/>
+        <WrapPanel Margin="0,3">
+          <Button Content="Move up" Command="{Binding MoveUpCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+          <Button Content="Move down" Command="{Binding MoveDownCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+          <Button Content="Remove" Command="{Binding RemoveEntryCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+        </WrapPanel>
+        <TextBox Text="{Binding EntryValue, Mode=TwoWay}" MinHeight="26" Padding="6,2" AutomationProperties.Name="Entry"
+            IsVisible="{Binding IsStrings}"/>
+        <Grid IsVisible="{Binding IsPairs}" ColumnDefinitions="*,2*">
+          <TextBox Text="{Binding EntryName, Mode=TwoWay}" MinHeight="26" Padding="6,2" AutomationProperties.Name="Key"/>
+          <TextBox Text="{Binding EntryValue, Mode=TwoWay}" MinHeight="26" Padding="6,2" AutomationProperties.Name="Value"
+              Grid.Column="1" Margin="4,0,0,0"/>
+        </Grid>
+        <StackPanel IsVisible="{Binding IsObjects}">
+          <Grid ColumnDefinitions="*,*">
+            <StackPanel>
+              <TextBlock Text="Name"/>
+              <TextBox Text="{Binding EntryName, Mode=TwoWay}" MinHeight="26" Padding="6,2" AutomationProperties.Name="Name"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="4,0,0,0">
+              <TextBlock Text="Label"/>
+              <TextBox Text="{Binding EntryLabel, Mode=TwoWay}" MinHeight="26" Padding="6,2" AutomationProperties.Name="Label"/>
+            </StackPanel>
+          </Grid>
+          <TextBlock Text="Parameters"/>
+          <TextBox Text="{Binding EntryValue, Mode=TwoWay}"/>
+          <CheckBox Content="Enabled" IsChecked="{Binding EntryEnabled, Mode=TwoWay}"/>
+        </StackPanel>
+        <WrapPanel Margin="0,4,0,0">
+          <Button Content="Add entry" Command="{Binding AddEntryCommand}" Padding="7,2" MinHeight="24" Margin="2,0"/>
+          <Button Content="Update entry" Command="{Binding ReplaceEntryCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+        </WrapPanel>
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="ColorEditor" x:DataType="s:SettingRow">
+      <StackPanel>
+        <Border Height="12" Background="{Binding PreviewColor}" Margin="0,4"/>
+        <Grid ColumnDefinitions="50,*">
+          <TextBlock Text="Red" FontSize="11" Foreground="{DynamicResource MutedBrush}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding Red, Mode=TwoWay}" AutomationProperties.Name="Red"/>
+        </Grid>
+        <Grid ColumnDefinitions="50,*">
+          <TextBlock Text="Green" FontSize="11" Foreground="{DynamicResource MutedBrush}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding Green, Mode=TwoWay}"
+              AutomationProperties.Name="Green"/>
+        </Grid>
+        <Grid ColumnDefinitions="50,*">
+          <TextBlock Text="Blue" FontSize="11" Foreground="{DynamicResource MutedBrush}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding Blue, Mode=TwoWay}"
+              AutomationProperties.Name="Blue"/>
+        </Grid>
+        <Grid ColumnDefinitions="50,*">
+          <TextBlock Text="Alpha" FontSize="11" Foreground="{DynamicResource MutedBrush}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding Alpha, Mode=TwoWay}"
+              AutomationProperties.Name="Alpha"/>
+        </Grid>
+      </StackPanel>
+    </DataTemplate>
+  </UserControl.Resources>
+  <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="3,4">
+    <StackPanel>
+      <Grid ColumnDefinitions="1.1*,1*,Auto">
+        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+          <TextBlock Text="{Binding Option.Title}" TextWrapping="Wrap" FontSize="13" ToolTip.Tip="{Binding Help}"/>
+          <TextBlock Text="{Binding Option.Key}" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11"
+              Foreground="{DynamicResource MutedBrush}"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <DockPanel LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button Content="Browse…" Click="Browse" Padding="7,2" MinHeight="24" Margin="2,0"
+                  IsVisible="{Binding CanBrowse}"/>
+              <Button Content="{Binding ApplyLabel}" Command="{Binding ApplyCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+                  IsVisible="{Binding NeedsApply}"/>
+              <Button Content="↺" Command="{Binding ResetCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+                  IsVisible="{Binding CanReset}" ToolTip.Tip="{Binding ResetLabel}"
+                  AutomationProperties.Name="{Binding ResetLabel}"/>
+            </StackPanel>
+            <StackPanel VerticalAlignment="Center">
+              <CheckBox IsChecked="{Binding ToggleValue, Mode=TwoWay}" IsVisible="{Binding IsToggle}" MinHeight="22"
+                  AutomationProperties.Name="{Binding Option.Title}"/>
+              <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding PickedChoice, Mode=TwoWay}"
+                  IsVisible="{Binding IsChoice}" HorizontalAlignment="Stretch" MinHeight="26" Padding="6,1"
+                  AutomationProperties.Name="{Binding Option.Title}"/>
+              <DockPanel IsVisible="{Binding IsText}" LastChildFill="True">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Unit}" IsVisible="{Binding HasUnit}"
+                    Foreground="{DynamicResource MutedBrush}" FontSize="11" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                <Slider DockPanel.Dock="Left" Width="92" Margin="0,0,6,0" Minimum="{Binding Minimum}" Maximum="{Binding Maximum}"
+                    Value="{Binding SliderValue, Mode=TwoWay}" x:Name="ValueSlider" IsVisible="{Binding IsSlider}"
+                    AutomationProperties.Name="{Binding Option.Title}"/>
+                <TextBox Text="{Binding Draft, Mode=TwoWay}" MinHeight="26" Padding="6,2"
+                    AutomationProperties.Name="{Binding Option.Key}" AcceptsReturn="{Binding IsList}" TextWrapping="Wrap"
+                    ToolTip.Tip="{Binding Hint}"/>
+              </DockPanel>
+              <ToggleButton Content="{Binding EditLabel}" IsChecked="{Binding EditorOpen, Mode=TwoWay}" MinHeight="24"
+                  Padding="6,1" IsVisible="{Binding IsComplex}" HorizontalAlignment="Left"/>
+              <Button Content="Inspect" Command="{Binding InspectCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+                  IsVisible="{Binding IsInspection}" HorizontalAlignment="Left"/>
+              <TextBlock Text="{Binding InactiveReason}" IsVisible="{Binding IsUnavailable}" TextWrapping="Wrap" FontSize="11"
+                  Foreground="{DynamicResource MutedBrush}"/>
+            </StackPanel>
+          </DockPanel>
+        </StackPanel>
+        <ToggleButton Content="⋯" IsChecked="{Binding DetailsOpen, Mode=TwoWay}" MinHeight="24" Padding="6,1" Grid.Column="2"
+            Margin="5,0,0,0" VerticalAlignment="Center" Background="Transparent" BorderThickness="0" ToolTip.Tip="Option details"
+            AutomationProperties.Name="Option details"/>
+      </Grid>
+      <ContentControl x:Name="ExtraEditor" HorizontalContentAlignment="Stretch"/>
+      <StackPanel IsVisible="{Binding IsProfile}">
+        <TextBlock Text="Profile name"/>
+        <TextBox Text="{Binding Browser.ProfileName, Mode=TwoWay}" MinHeight="26" Padding="6,2"
+            AutomationProperties.Name="Profile name"/>
+        <Button Content="Save profile as…" Click="SaveProfile" Padding="7,2" MinHeight="24" Margin="2,0"
+            HorizontalAlignment="Left"/>
+      </StackPanel>
+      <Button Content="Export current file" Command="{Binding ExportCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+          IsVisible="{Binding IsExport}" HorizontalAlignment="Left" IsEnabled="{Binding CanStartExport}"/>
+      <StackPanel IsVisible="{Binding DetailsOpen}" Margin="0,6,0,3">
+        <TextBlock Text="{Binding Policy}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+        <TextBlock Text="{Binding Help}" TextWrapping="Wrap"/>
+        <TextBlock Text="{Binding Conditions}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
+        <TextBlock Text="{Binding Related}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
+        <TextBlock Text="{Binding Hint}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
+        <StackPanel Orientation="Horizontal" IsVisible="{Binding ShowCurrent}">
+          <TextBlock Text="Current value  " Foreground="{DynamicResource MutedBrush}"/>
+          <TextBlock Text="{Binding Current}" TextWrapping="Wrap"/>
+        </StackPanel>
+        <TextBlock Text="{Binding Saved}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
+        <Button Content="Copy option name" Click="CopyKey" Padding="7,2" MinHeight="24" Margin="2,0" HorizontalAlignment="Left"/>
+      </StackPanel>
+      <TextBlock Text="{Binding Feedback}" TextWrapping="Wrap" IsVisible="{Binding ShowFeedback}" FontSize="11"
+          Foreground="{DynamicResource MutedBrush}"/>
+      <TextBlock Text="{Binding Inspection}" TextWrapping="Wrap" IsVisible="{Binding HasInspection}" FontFamily="Consolas"/>
+    </StackPanel>
+  </Border>
+</UserControl>

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using LibMpvSharp.Demo.Shared;
+using LibMpvSharp.Demo.Shared.Settings;
 
 namespace LibMpvSharp.Demo.Tests;
 
@@ -49,7 +50,7 @@ public sealed class PlayerViewModelTests : IDisposable
         _player.Dispose();
         Assert.True(_player.Player.IsDisposed);
         using var settings = new SettingsStore(SettingsPath);
-        Assert.Equal(63, settings.Load().Volume);
+        Assert.Equal("63", settings.Load().Mpv["volume"]);
     }
 
     [Fact]
@@ -126,6 +127,7 @@ public sealed class PlayerViewModelTests : IDisposable
     [Fact]
     public void PlayAtEofRestartsFromTheBeginning()
     {
+        Apply("keep-open", "yes");
         Play();
         _player.BeginSeek();
         _player.EndSeek(7.8);
@@ -136,29 +138,28 @@ public sealed class PlayerViewModelTests : IDisposable
     }
 
     [Fact]
-    public void SettingsApplyToMpvAndExternalChangesFlowBackToBindingsAndDisk()
+    public void SettingsAndToolbarShareExplicitPreferencesWhileObservationsOnlyUpdateBindings()
     {
         Play();
-        _player.SelectedBackend = TestBackend.Software;
-        _player.NativeVo = "gpu";
+        Apply("player.video-backend", "Software");
+        Apply("vo", "gpu");
         _player.SetSpeedCommand.Execute(1.25);
         _player.AdjustVolumeCommand.Execute(50.0);
         _player.ToggleMuteCommand.Execute(null);
-        _player.Deband = true;
-        _player.LoopFile = true;
-        _player.Scale = "lanczos";
+        Apply("deband", "yes");
+        Apply("loop-file", "inf");
+        Apply("scale", "lanczos");
         Assert.Equal("auto", _player.Client.GetPropertyString("tone-mapping"));
-        _player.ToneMapping = "st2094-40";
-        _player.HardwareDecoding = "no";
-        _player.Interpolation = true;
-        _player.VideoSync = "display-resample";
-        _player.AudioPitchCorrection = false;
-        _player.KeepOpen = false;
-        _player.ToggleSettingsCommand.Execute(null);
+        Apply("tone-mapping", "st2094-40");
+        Apply("hwdec", "no");
+        Apply("interpolation", "yes");
+        Apply("video-sync", "display-resample");
+        Apply("audio-pitch-correction", "no");
+        Apply("keep-open", "no");
         var client = _player.Client;
         Assert.Equal("1.25x", _player.SpeedText);
         Assert.Equal(1.25, client.GetPropertyDouble("speed"));
-        Assert.Equal(130, client.GetPropertyDouble("volume"));
+        Assert.Equal(_player.VolumeMaximum, client.GetPropertyDouble("volume"));
         Assert.True(client.GetPropertyBool("mute"));
         Assert.True(client.GetPropertyBool("deband"));
         Assert.Equal("inf", client.GetPropertyString("loop-file"));
@@ -177,35 +178,29 @@ public sealed class PlayerViewModelTests : IDisposable
         _player.Dispose();
         using var saved = new SettingsStore(SettingsPath);
         var settings = saved.Load();
-        Assert.Equal("Software", settings.Backend);
-        Assert.Equal("gpu", settings.NativeVo);
-        Assert.Equal("st2094-40", settings.ToneMapping);
-        Assert.Equal(42, settings.Volume);
-        Assert.Equal(0.5, settings.Speed);
-        Assert.True(settings.ShowSettings);
-        Assert.True(settings.LoopFile);
-        Assert.Equal(Clip, settings.LastFilePath);
+        Assert.Equal("Software", settings.Host.Backend);
+        Assert.Equal("gpu", settings.Host.NativeVo);
+        Assert.Equal(_player.VolumeMaximum.ToString(), settings.Mpv["volume"]);
+        Assert.Equal("1.25", settings.Mpv["speed"]);
+        Assert.Equal("inf", settings.Mpv["loop-file"]);
+        Assert.Equal("st2094-40", settings.Mpv["tone-mapping"]);
+        Assert.Equal(Clip, settings.Host.LastFilePath);
     }
 
     [Fact]
     public void StartupAppliesSavedOptionsBeforeTheFirstFile()
     {
         var store = new SettingsStore(SettingsPath);
-        store.ScheduleSave(new()
-        {
-            Backend = "UnknownBackend", NativeVo = "gpu", Volume = 77, Speed = 1.5, Muted = true,
-            KeepOpen = false, LoopFile = true, Scale = "lanczos", Deband = true, HardwareDecoding = "no",
-            ToneMapping = "bt.2390"
-        });
-        store.Flush();
+        File.WriteAllText(SettingsPath, """
+            {"backend":"UnknownBackend","nativeVo":"gpu","volume":77,"speed":1.5,"muted":true,"keepOpen":false,
+             "loopFile":true,"scale":"lanczos","deband":true,"hardwareDecoding":"no","toneMapping":"bt.2390"}
+            """);
         using var reopened = new PlayerViewModel<TestBackend>(_ui, new FilePicker(Clip), store);
         Assert.Equal(TestBackend.Auto, reopened.SelectedBackend);
         Assert.Equal("gpu", reopened.NativeVo);
-        Assert.Equal("bt.2390", reopened.ToneMapping);
         var client = reopened.Client;
         Assert.Equal("libmpv", client.GetPropertyString("options/vo"));
         Assert.Equal("bt.2390", client.GetPropertyString("tone-mapping"));
-        Assert.Equal(0, client.GetPropertyInt64("osd-level"));
         Assert.Equal(77, client.GetPropertyDouble("volume"));
         Assert.Equal(1.5, client.GetPropertyDouble("speed"));
         Assert.True(client.GetPropertyBool("mute"));
@@ -217,26 +212,145 @@ public sealed class PlayerViewModelTests : IDisposable
     }
 
     [Fact]
-    public void ResetRestoresDefaultOptionsAndPersistsThem()
+    public void ResetRemovesOnlyTheExplicitPreferenceAndRestoresTheInheritedVolume()
     {
-        _player.SelectedBackend = TestBackend.NativeWindow;
+        var inherited = _player.Volume;
         _player.Muted = true;
-        _player.Deband = true;
         _player.Volume = 3;
-        _player.ToneMapping = "spline";
-        _player.ShowSettings = true;
-        _player.ResetSettingsCommand.Execute(null);
-        Assert.Equal(TestBackend.Auto, _player.SelectedBackend);
-        Assert.Equal("auto", _player.ToneMapping);
+        Apply("tone-mapping", "spline");
+        _player.Settings.Reset(Option("tone-mapping"));
         Assert.Equal("auto", _player.Client.GetPropertyString("tone-mapping"));
-        Assert.False(_player.ShowSettings);
-        Assert.False(_player.Client.GetPropertyBool("deband"));
-        Assert.False(_player.Client.GetPropertyBool("mute"));
-        Assert.Equal(100, _player.Client.GetPropertyDouble("volume"));
+        _player.Settings.Reset(Option("volume"));
+        Assert.Equal(inherited, _player.Client.GetPropertyDouble("volume"));
         _player.Dispose();
         using var saved = new SettingsStore(SettingsPath);
-        Assert.Equal(new PlayerSettings(), saved.Load());
+        Assert.Equal("yes", saved.Load().Mpv["mute"]);
+        Assert.False(saved.Load().Mpv.ContainsKey("volume"));
+        Assert.False(saved.Load().Mpv.ContainsKey("tone-mapping"));
     }
+
+    [Fact]
+    public void CollapsingAGroupPreservesSiblingEditorsAndPendingEdits()
+    {
+        using var browser = new SettingsBrowser(_player.Settings);
+        var page = browser.Sections.Single(s => s.Title == "Audio").Pages.Single(p => p.Title == "Volume and loudness");
+        browser.Navigate(page);
+        var group = browser.Rows.OfType<SettingsGroupHeader>().Single(g => g.Title == "Volume and gain");
+        var volume = group.Rows.Single(r => r.Option.Key == "volume");
+        var maximum = group.Rows.Single(r => r.Option.Key == "volume-max");
+        volume.Activate();
+        maximum.Activate();
+        volume.Draft = "45";
+        maximum.Draft = "120";
+
+        group.ToggleCommand.Execute(null);
+        Assert.DoesNotContain(volume, browser.Rows);
+        Assert.Contains(browser.Rows.OfType<SettingRow>(), r => r.Option.Key == "replaygain");
+        browser.Search = "volume";
+        browser.Search = null;
+        Assert.DoesNotContain(volume, browser.Rows);
+        browser.Rows.OfType<SettingsGroupHeader>().First().ToggleCommand.Execute(null);
+
+        Assert.Contains(volume, browser.Rows);
+        Assert.Equal("45", volume.Draft);
+        Assert.Equal("120", maximum.Draft);
+        maximum.ApplyCommand.Execute(null);
+        Assert.Equal("45", volume.Draft);
+        Assert.False(_player.Settings.Preferences.Mpv.ContainsKey("volume"));
+    }
+
+    [Fact]
+    public void SearchKeepsDraftsAndRejectedChangesOutOfPreferences()
+    {
+        using var browser = new SettingsBrowser(_player.Settings) { Search = "--volume" };
+        var volume = browser.Rows.OfType<SettingRow>().Single(r => r.Option.Key == "volume");
+        volume.Activate();
+        volume.Draft = "not a number";
+        browser.Search = "config-dir";
+        var directory = Assert.Single(browser.Rows.OfType<SettingRow>());
+        directory.Activate();
+        directory.Draft = _directory.FullName;
+        directory.ApplyCommand.Execute(null);
+        browser.Search = "volume";
+        Assert.Contains(volume, browser.Rows);
+        Assert.Equal("not a number", volume.Draft);
+        volume.ApplyCommand.Execute(null);
+        Assert.Contains("finite number", volume.Feedback);
+        Assert.False(_player.Settings.Preferences.Mpv.ContainsKey("volume"));
+        volume.Draft = "47";
+        volume.ApplyCommand.Execute(null);
+        Assert.Equal(47, _player.Volume);
+        browser.Search = "version";
+        Assert.Contains(browser.Rows.OfType<SettingRow>(), l => l.Option.Key == "version");
+        _player.Dispose();
+        using var reopened = new PlayerViewModel<TestBackend>(_ui, new FilePicker(Clip), new(SettingsPath));
+        Assert.Equal(47, reopened.Volume);
+        Assert.Equal(_directory.FullName, reopened.Client.GetPropertyString("options/config-dir"));
+    }
+
+    [Fact]
+    public void NextFileEditsReachAutomaticPlaylistTransitionsAndResetAfterTheFile()
+    {
+        Play();
+        Apply("slang", "eng\njpn");
+        var client = _player.Client;
+        Assert.DoesNotContain("jpn", client.GetPropertyString("options/slang"));
+        client.Command("loadfile", Clip, "append");
+        client.Command("seek", "100", "absolute");
+        Until(() => client.GetPropertyString("options/slang") == "eng,jpn");
+        _player.Settings.Reset(Option("slang"));
+        client.Command("stop");
+        Until(() => client.GetPropertyString("options/slang") != "eng,jpn");
+    }
+
+    [Fact]
+    public void CollectionEditorPreservesOrderAndLiteralCommasAcrossFileLoad()
+    {
+        using var browser = new SettingsBrowser(_player.Settings) { Search = "http-header-fields" };
+        var editor = Assert.Single(browser.Rows.OfType<SettingRow>());
+        editor.Activate();
+        editor.EntryValue = "X-One: hello, world";
+        editor.AddEntryCommand.Execute(null);
+        editor.EntryValue = "X-Two: two";
+        editor.AddEntryCommand.Execute(null);
+        editor.MoveUpCommand.Execute(null);
+        editor.ApplyCommand.Execute(null);
+        Play();
+        var entries = _player.Client.GetPropertyNode("options/http-header-fields").AsArray();
+        Assert.Equal(["X-Two: two", "X-One: hello, world"], entries.Select(n => n.AsString()));
+
+        Apply("script-opts", "demo-message=a,b=c\ndemo-message=final");
+        Assert.Equal("final", _player.Client.GetPropertyNode("options/script-opts").AsMap()["demo-message"].AsString());
+        Assert.Contains("a,b=c", _player.Settings.Preferences.Mpv["script-opts"]);
+        Apply("audio-spdif", "ac3\ndts");
+        Assert.Equal("ac3,dts", _player.Client.GetPropertyString("options/audio-spdif"));
+    }
+
+    [Fact]
+    public void DeviceFailurePreservesTheLastExplicitChoice()
+    {
+        var device = Option("audio-device");
+        Assert.Contains("auto", _player.Settings.Read(device).Choices);
+        Apply("audio-device", "auto");
+        Assert.Throws<FormatException>(() => Apply("audio-device", "missing-test-device"));
+        Assert.Equal("auto", _player.Settings.Preferences.Mpv["audio-device"]);
+    }
+
+    [Fact]
+    public async Task StreamDumpUsesAnIsolatedJobAndLeavesPlaybackPreferencesAlone()
+    {
+        Play();
+        var output = Path.Combine(_directory.FullName, "dump.y4m");
+        Apply("stream-dump", output);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await _player.Settings.RunExportAsync(timeout.Token);
+        Assert.Equal(File.ReadAllBytes(Clip), File.ReadAllBytes(output));
+        Assert.False(_player.Settings.Preferences.Mpv.ContainsKey("stream-dump"));
+        Assert.Equal(Clip, _player.Client.GetPropertyString("path"));
+    }
+
+    private static SettingOption Option(string key) => PlayerSettingsCatalog.Catalog.ByKey[key].Option;
+    private void Apply(string key, string value) => _player.Settings.Apply(Option(key), value);
 
     [Fact]
     public void StatsPollOnlyWhenVisibleWithMediaAndReportDecodedVideo()

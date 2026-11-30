@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using LibMpvSharp.Demo.Shared;
 
@@ -13,19 +14,20 @@ public sealed class SettingsStoreTests : IDisposable
     {
         var settings = new PlayerSettings
         {
-            Backend = "Software", NativeVo = "gpu", HardwareDecoding = "no", Volume = 83.5, Muted = true,
-            Speed = 1.25, LoopFile = true, KeepOpen = false, Deband = true, Interpolation = true,
-            Scale = "lanczos", ToneMapping = "st2094-40", VideoSync = "display-resample", AudioPitchCorrection = false,
-            ShowStats = true, ShowSettings = true, LastFilePath = "媒体/clip.y4m"
+            Host = new() { Backend = "Software", NativeVo = "gpu", ShowStats = true, LastFilePath = "媒体/clip.y4m" },
+            Mpv = ImmutableDictionary<string, string>.Empty.Add("hwdec", "no").Add("slang", "eng\njpn")
+                .Add("tone-mapping", "st2094-40")
         };
         using var store = new SettingsStore(SettingsPath);
         store.ScheduleSave(settings);
         store.Flush();
-        Assert.Equal(settings, store.Load());
+        var loaded = store.Load();
+        Assert.Equal(settings.Host, loaded.Host);
+        Assert.Equal(settings.Mpv, loaded.Mpv);
         var text = File.ReadAllText(SettingsPath);
         Assert.Contains('\n', text);
         using var document = JsonDocument.Parse(text);
-        Assert.Equal("no", document.RootElement.GetProperty("hardwareDecoding").GetString());
+        Assert.Equal("no", document.RootElement.GetProperty("mpv").GetProperty("hwdec")[0].GetString());
         Assert.Single(_directory.GetFiles());
     }
 
@@ -49,7 +51,8 @@ public sealed class SettingsStoreTests : IDisposable
     {
         File.WriteAllText(SettingsPath, """{"volume":999,"speed":-1,"unknown":"ignored"}""");
         using var store = new SettingsStore(SettingsPath);
-        Assert.Equal(new PlayerSettings { Volume = 130, Speed = 0.25 }, store.Load());
+        Assert.Equal("130", store.Load().Mpv["volume"]);
+        Assert.Equal("0.25", store.Load().Mpv["speed"]);
     }
 
     [Fact]
@@ -58,16 +61,16 @@ public sealed class SettingsStoreTests : IDisposable
         using var store = new SettingsStore(SettingsPath);
         for (var i = 1; i <= 6; i++)
         {
-            store.ScheduleSave(new() { Volume = i });
+            store.ScheduleSave(new() { Mpv = ImmutableDictionary<string, string>.Empty.Add("volume", i.ToString()) });
             await Task.Delay(50);
             Assert.False(File.Exists(SettingsPath));
         }
         Assert.True(SpinWait.SpinUntil(() => File.Exists(SettingsPath), TimeSpan.FromSeconds(5)));
-        Assert.Equal(6, store.Load().Volume);
-        store.ScheduleSave(new() { Volume = 28 });
-        Assert.Equal(6, store.Load().Volume);
+        Assert.Equal("6", store.Load().Mpv["volume"]);
+        store.ScheduleSave(new() { Mpv = ImmutableDictionary<string, string>.Empty.Add("volume", "28") });
+        Assert.Equal("6", store.Load().Mpv["volume"]);
         store.Dispose();
-        Assert.Equal(28, store.Load().Volume);
+        Assert.Equal("28", store.Load().Mpv["volume"]);
         Assert.Single(_directory.GetFiles());
     }
 

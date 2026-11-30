@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Globalization;
+using LibMpvSharp.Demo.Shared.Settings;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -25,19 +27,23 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
         _filePicker = filePicker;
         _store = settingsStore;
         _settings = settingsStore.Load();
-        _settings = _settings with { Backend = SelectedBackend.ToString() };
+        _settings = _settings with { Host = _settings.Host with { Backend = SelectedBackend.ToString() } };
+        var errors = new ConcurrentDictionary<string, string>();
         MpvPlayer? player = null;
         try
         {
-            player = MpvPlayer.Create(config =>
+            try { player = CreatePlayer(applyStartupOptions: true); }
+            catch (MpvException ex) when (_settings.Mpv.Keys.Any(IsStartupKey))
             {
-                config.SetOption("vo", "libmpv");
-                config.SetOption("osd-level", "0");
-                foreach (var (name, value) in ChangedPlaybackOptions(_settings, previous: null))
-                    config.SetOption(name, value);
-                configure?.Invoke(config);
-            });
+                // A combination of valid options can fail during mpv_initialize. Keep
+                // the settings window reachable so the user can remove the overrides.
+                foreach (string key in _settings.Mpv.Keys.Where(IsStartupKey))
+                    errors.TryAdd(key, $"Startup preferences were skipped because initialization failed: {ex.Message}");
+                player = CreatePlayer(applyStartupOptions: false);
+            }
             Client = player.CreateClient(options: new MpvClientOptions { EventDispatcher = new EventDispatcher(dispatcher) });
+            Settings = new(Client, _settings, SaveSettings, Enum.GetNames<TBackend>(), errors);
+            Settings.Changed += ReadTransport;
             ObservePlayback();
         }
         catch
@@ -46,6 +52,16 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
             finally { _store.Dispose(); }
             throw;
         }
+
+        MpvPlayer CreatePlayer(bool applyStartupOptions) => MpvPlayer.Create(config =>
+        {
+            config.SetOption("vo", "libmpv");
+            if (applyStartupOptions) SettingsSession.Configure(config, _settings, errors);
+            configure?.Invoke(config);
+        });
+
+        static bool IsStartupKey(string key) => PlayerSettingsCatalog.Catalog.ByKey.TryGetValue(key, out var location) &&
+            SettingsSession.RequiresStartup(location.Option);
     }
 
     public MpvPlayer Player => Client.Player;
@@ -107,21 +123,14 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
             if (!IsSeeking)
                 Position = change.GetValueOrDefault(0);
         }));
-        _observations.Add(Client.ObservePropertyDouble("volume", change =>
+        foreach (var key in new[] { "volume-max", "volume", "mute", "speed" })
         {
-            if (change.TryGetValue(out double value))
-                UpdateSettings(_settings with { Volume = value }, nameof(Volume), fromClient: true);
-        }));
-        _observations.Add(Client.ObservePropertyBool("mute", change =>
-        {
-            if (change.TryGetValue(out bool value))
-                UpdateSettings(_settings with { Muted = value }, nameof(Muted), fromClient: true);
-        }));
-        _observations.Add(Client.ObservePropertyDouble("speed", change =>
-        {
-            if (change.TryGetValue(out double value))
-                UpdateSettings(_settings with { Speed = value }, nameof(Speed), fromClient: true);
-        }));
+            ReadTransport(key);
+            _observations.Add(Client.ObservePropertyString(key, _ =>
+            {
+                if (!_disposed) ReadTransport(key);
+            }));
+        }
     }
 
     private void OnFileLoaded(object? sender, EventArgs args)
@@ -206,7 +215,7 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
 
         Client.Command("loadfile", path, "replace");
         Client.SetProperty("pause", false);
-        UpdateSettings(_settings with { LastFilePath = path }, nameof(LastFilePath));
+        Settings.SetHost(_settings.Host with { LastFilePath = path });
     }
 
     [RelayCommand]
@@ -302,9 +311,6 @@ public partial class PlayerViewModel<TBackend> : ObservableObject, IDisposable w
 
     [RelayCommand]
     public void ToggleStats() => ShowStats = !ShowStats;
-
-    [RelayCommand]
-    public void ToggleSettings() => ShowSettings = !ShowSettings;
 
     public void Dispose()
     {

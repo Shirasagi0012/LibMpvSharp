@@ -28,14 +28,9 @@
     <Grid ColumnDefinitions="*,Auto">
       <mpv:MpvVideoView x:Name="VideoView" Player="{Binding Player}" Backend="{Binding SelectedBackend}"
                         NativeVo="{Binding NativeVo}" local:PlayerBehaviors.ReadyCommand="{Binding NotifyViewReadyCommand}" />
-      <Border Grid.Column="1" Width="300" Background="{DynamicResource ChromeBrush}"
+      <Border Grid.Column="1" IsVisible="{Binding ShowStats}" Width="300" Background="{DynamicResource ChromeBrush}"
               BorderBrush="{DynamicResource LineBrush}" BorderThickness="1,0,0,0">
-        <Border.IsVisible>
-          <MultiBinding Converter="{x:Static BoolConverters.Or}">
-            <Binding Path="ShowStats" />
-            <Binding Path="ShowSettings" />
-          </MultiBinding>
-        </Border.IsVisible>
+
         <ScrollViewer HorizontalScrollBarVisibility="Disabled">
           <ContentControl Content="{Binding}" ContentTemplate="{StaticResource PlayerPanel}"
                           HorizontalContentAlignment="Stretch" />
@@ -76,7 +71,7 @@
                     ToolTip.Tip="Mute / unmute (M)" AutomationProperties.Name="Mute / unmute">
               <PathIcon />
             </Button>
-            <Slider Width="72" Minimum="0" Maximum="130" Value="{Binding Volume, Mode=TwoWay}"
+            <Slider Width="72" Minimum="0" Maximum="{Binding VolumeMaximum}" Value="{Binding Volume, Mode=TwoWay}"
                     AutomationProperties.Name="Volume" ToolTip.Tip="{Binding Volume, StringFormat='{}{0:0}%'}" />
             <ComboBox Margin="7,0,0,0" Width="72" ItemsSource="{x:Static local:AvaloniaPlayerViewModel.SpeedPresets}"
                       SelectedItem="{Binding Speed}" AutomationProperties.Name="Speed">
@@ -105,10 +100,10 @@
                           ToolTip.Tip="Statistics (I)" AutomationProperties.Name="Statistics">
               <PathIcon Data="{StaticResource StatsIcon}" />
             </ToggleButton>
-            <ToggleButton Classes="transport" IsChecked="{Binding ShowSettings}"
+            <Button Classes="transport" Click="OpenSettings"
                           ToolTip.Tip="Settings" AutomationProperties.Name="Settings">
               <PathIcon Data="{StaticResource SettingsIcon}" />
-            </ToggleButton>
+            </Button>
           </StackPanel>
         </Grid>
       </Grid>

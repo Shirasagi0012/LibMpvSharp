@@ -46,10 +46,15 @@ In Avalonia and WPF, bind the view's `Player` property. Avalonia hosts can await
 
 On the `avalonia-hdr` branch the Avalonia projects use desktop packages built from HdrPort commit
 `a3417cae7c8fcb1823a040ce227fcfcd7edb0522`. With the .NET 11 SDK installed, prepare the local
-Avalonia feed from a checkout containing that commit, then stage libmpv and build:
+Avalonia feed from a checkout containing that commit:
 
 ```sh
 python eng/avalonia/prepare.py /path/to/Avalonia-HdrPort
+```
+
+On Windows, stage libmpv and build the solution:
+
+```sh
 python eng/native/prepare.py fetch --flavor lgpl --rid win-x64
 dotnet build LibMpvSharp.slnx
 dotnet test LibMpvSharp.slnx
@@ -60,6 +65,13 @@ Run the demos:
 ```sh
 dotnet run --project samples/LibMpvSharp.Demo.Avalonia
 dotnet run --project samples/LibMpvSharp.Demo.Wpf
+```
+
+On Linux x64, stage a `libmpv.so.2` built with the `gpu-next` Render API (client API 2.7) in
+`artifacts/native/LGPL/linux-x64/`. In a Wayland session, open the HDR10 test clip on an HDR-enabled display:
+
+```sh
+dotnet run --project samples/LibMpvSharp.Demo.Avalonia -- tests/LibMpvSharp.Avalonia.Tests/Media/hdr10-ladder.mkv
 ```
 
 Tests and samples import `eng/native/NativeRuntime.props`, which copies staged assets from `artifacts/native/{flavor}/{rid}/` to the output directory. Pass `-p:MpvNativeFlavor=GPL` to test against a staged GPL build. On `win-x64`, an existing `artifacts/libmpv-ci/` folder is also recognized as a local fallback.
@@ -79,8 +91,8 @@ interop. The Linux shared-texture paths require export and import of the same FP
 
 The player supplies the current window white and headroom to mpv for client-side tone mapping.
 The client controls the `tone-mapping` option throughout playback. In the Avalonia demo, **Settings →
-HDR tone mapping** defaults to `auto` and applies changes during playback. With `gpu-next`, `auto`
-uses `spline`. Choose `st2094-40` to use HDR10+ curves when the source supplies them. A valid
+Video → Color management and HDR → HDR tone mapping** defaults to `auto` and applies changes during
+playback. With `gpu-next`, `auto` uses `spline`. Choose `st2094-40` to use HDR10+ curves when the source supplies them. A valid
 MaxCLL selects static peak metadata. Other sources use mpv's automatic peak detection. A relative
 window with no absolute white uses 203 nits as its reference. With platform-owned perceptual mapping,
 the player preserves the HDR range for the compositor. The player's original color settings are
