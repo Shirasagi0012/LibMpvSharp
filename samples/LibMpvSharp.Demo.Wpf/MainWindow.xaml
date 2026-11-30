@@ -67,67 +67,11 @@
                 </mpv:MpvVideoView.Style>
             </mpv:MpvVideoView>
 
-            <Border Grid.Column="1" Width="300" Background="{StaticResource Chrome}"
+            <Border Grid.Column="1" Visibility="{Binding ShowStats, Converter={StaticResource VisibleWhenTrue}}" Width="300" Background="{StaticResource Chrome}"
                     BorderBrush="{StaticResource Outline}" BorderThickness="1,0,0,0">
-                <Border.Style>
-                    <Style TargetType="Border">
-                        <Style.Triggers>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding ShowSettings}" Value="False" />
-                                    <Condition Binding="{Binding ShowStats}" Value="False" />
-                                </MultiDataTrigger.Conditions>
-                                <Setter Property="Visibility" Value="Collapsed" />
-                            </MultiDataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </Border.Style>
+
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="18,16">
-                        <StackPanel Visibility="{Binding ShowSettings, Converter={StaticResource VisibleWhenTrue}}"
-                                    Margin="0,0,0,12">
-                            <StackPanel.Resources>
-                                <Style TargetType="DockPanel">
-                                    <Setter Property="Margin" Value="0,0,0,6" />
-                                </Style>
-                                <Style TargetType="Label">
-                                    <Setter Property="Width" Value="92" />
-                                    <Setter Property="Padding" Value="0" />
-                                    <Setter Property="VerticalAlignment" Value="Center" />
-                                    <Setter Property="Foreground" Value="{StaticResource MutedText}" />
-                                </Style>
-                            </StackPanel.Resources>
-                            <DockPanel>
-                                <Button DockPanel.Dock="Right" Content="Reset" Padding="10,2" MinHeight="26"
-                                        Command="{Binding ResetSettingsCommand}" Background="{StaticResource Surface}" />
-                                <TextBlock Text="Settings" Style="{StaticResource SectionHeader}" Margin="0" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <DockPanel>
-                                <Label Content="Backend" Target="{Binding ElementName=Backend}" />
-                                <ComboBox x:Name="Backend" ItemsSource="{Binding AvailableBackends}" SelectedItem="{Binding SelectedBackend}" />
-                            </DockPanel>
-                            <DockPanel>
-                                <Label Content="Native VO" Target="{Binding ElementName=NativeVo}" />
-                                <ComboBox x:Name="NativeVo" ItemsSource="{Binding NativeVoPresets}" SelectedItem="{Binding NativeVo}" />
-                            </DockPanel>
-                            <DockPanel>
-                                <Label Content="HW decoding" Target="{Binding ElementName=HwDec}" />
-                                <ComboBox x:Name="HwDec" ItemsSource="{Binding HardwareDecodingPresets}" SelectedItem="{Binding HardwareDecoding}" />
-                            </DockPanel>
-                            <DockPanel>
-                                <Label Content="Scale" Target="{Binding ElementName=Scale}" />
-                                <ComboBox x:Name="Scale" ItemsSource="{Binding ScalePresets}" SelectedItem="{Binding Scale}" />
-                            </DockPanel>
-                            <DockPanel>
-                                <Label Content="Video sync" Target="{Binding ElementName=Sync}" />
-                                <ComboBox x:Name="Sync" ItemsSource="{Binding VideoSyncPresets}" SelectedItem="{Binding VideoSync}" />
-                            </DockPanel>
-                            <CheckBox Content="Loop file" IsChecked="{Binding LoopFile}" Margin="0,5,0,0" />
-                            <CheckBox Content="Keep open" IsChecked="{Binding KeepOpen}" />
-                            <CheckBox Content="Deband" IsChecked="{Binding Deband}" />
-                            <CheckBox Content="Interpolation" IsChecked="{Binding Interpolation}" />
-                            <CheckBox Content="Pitch correction" IsChecked="{Binding AudioPitchCorrection}" />
-                        </StackPanel>
                         <ItemsControl ItemsSource="{Binding Stats.Sections}"
                                       Visibility="{Binding ShowStats, Converter={StaticResource VisibleWhenTrue}}" />
                     </StackPanel>
@@ -194,7 +138,7 @@
                                 </Path.Style>
                             </Path>
                         </ToggleButton>
-                        <Slider Width="70" Margin="3,0,12,0" VerticalAlignment="Center" Minimum="0" Maximum="130"
+                        <Slider Width="70" Margin="3,0,12,0" VerticalAlignment="Center" Minimum="0" Maximum="{Binding VolumeMaximum, Mode=OneWay}"
                                 Value="{Binding Volume}" AutomationProperties.Name="Volume" ToolTip="{Binding Volume, StringFormat={}{0:0}%}" />
                         <ComboBox Width="72" ItemsSource="{Binding SpeedPresets}" SelectedItem="{Binding Speed}"
                                   ToolTip="Playback speed" AutomationProperties.Name="Playback speed">
@@ -236,12 +180,12 @@
                                       ToolTip="Statistics (I)" AutomationProperties.Name="Statistics">
                             <Path Style="{StaticResource Glyph}" Data="M 4,4 V 20 H 21 M 8,16 V 12 M 13,16 V 6 M 18,16 V 9" />
                         </ToggleButton>
-                        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowSettings}"
+                        <Button Click="OpenSettings"
                                       ToolTip="Settings" AutomationProperties.Name="Settings">
                             <Path Style="{StaticResource Glyph}" Data="M 3,6 H 7 M 12,6 H 21 M 3,12 H 14 M 19,12 H 21 M 3,18 H 6 M 11,18 H 21
                                   M 12,6 A 2.5,2.5 0 1 1 7,6 A 2.5,2.5 0 1 1 12,6 M 19,12 A 2.5,2.5 0 1 1 14,12 A 2.5,2.5 0 1 1 19,12
                                   M 11,18 A 2.5,2.5 0 1 1 6,18 A 2.5,2.5 0 1 1 11,18" />
-                        </ToggleButton>
+                        </Button>
                     </StackPanel>
                 </Grid>
             </StackPanel>

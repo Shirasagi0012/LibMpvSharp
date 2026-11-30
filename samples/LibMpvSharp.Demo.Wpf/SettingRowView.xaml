@@ -1,0 +1,190 @@
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:s="clr-namespace:LibMpvSharp.Demo.Shared.Settings;assembly=LibMpvSharp.Demo.Shared"
+    xmlns:local="clr-namespace:LibMpvSharp.Demo.Wpf" x:Class="LibMpvSharp.Demo.Wpf.SettingRowView">
+  <UserControl.Resources>
+    <DataTemplate x:Key="CollectionEditor">
+      <StackPanel Margin="0,5,0,3">
+        <ListBox ItemsSource="{Binding Entries}"
+            SelectedIndex="{Binding EntryIndex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MaxHeight="110" MinHeight="28"
+            AutomationProperties.Name="Ordered entries"/>
+        <WrapPanel Margin="0,3">
+          <Button Content="Move up" Command="{Binding MoveUpCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+          <Button Content="Move down" Command="{Binding MoveDownCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+          <Button Content="Remove" Command="{Binding RemoveEntryCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+        </WrapPanel>
+        <TextBox Text="{Binding EntryValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="26" Padding="6,2"
+            AutomationProperties.Name="Entry" Visibility="{Binding IsStrings, Converter={StaticResource VisibleWhenTrue}}"/>
+        <Grid Visibility="{Binding IsPairs, Converter={StaticResource VisibleWhenTrue}}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="2*"/>
+          </Grid.ColumnDefinitions>
+          <TextBox Text="{Binding EntryName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="26" Padding="6,2"
+              AutomationProperties.Name="Key"/>
+          <TextBox Text="{Binding EntryValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="26" Padding="6,2"
+              AutomationProperties.Name="Value" Grid.Column="1" Margin="4,0,0,0"/>
+        </Grid>
+        <StackPanel Visibility="{Binding IsObjects, Converter={StaticResource VisibleWhenTrue}}">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Text="Name"/>
+              <TextBox Text="{Binding EntryName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="26" Padding="6,2"
+                  AutomationProperties.Name="Name"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="4,0,0,0">
+              <TextBlock Text="Label"/>
+              <TextBox Text="{Binding EntryLabel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="26" Padding="6,2"
+                  AutomationProperties.Name="Label"/>
+            </StackPanel>
+          </Grid>
+          <TextBlock Text="Parameters"/>
+          <TextBox Text="{Binding EntryValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+          <CheckBox Content="Enabled" IsChecked="{Binding EntryEnabled, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+        </StackPanel>
+        <WrapPanel Margin="0,4,0,0">
+          <Button Content="Add entry" Command="{Binding AddEntryCommand}" Padding="7,2" MinHeight="24" Margin="2,0"/>
+          <Button Content="Update entry" Command="{Binding ReplaceEntryCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+              IsEnabled="{Binding HasEntry}"/>
+        </WrapPanel>
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="ColorEditor">
+      <StackPanel>
+        <Border Height="12" Background="{Binding PreviewColor}" Margin="0,4"/>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="50"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Text="Red" FontSize="11" Foreground="{StaticResource MutedText}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255"
+              Value="{Binding Red, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Red"/>
+        </Grid>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="50"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Text="Green" FontSize="11" Foreground="{StaticResource MutedText}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255"
+              Value="{Binding Green, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Green"/>
+        </Grid>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="50"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Text="Blue" FontSize="11" Foreground="{StaticResource MutedText}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255"
+              Value="{Binding Blue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Blue"/>
+        </Grid>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="50"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Text="Alpha" FontSize="11" Foreground="{StaticResource MutedText}"/>
+          <Slider Grid.Column="1" Minimum="0" Maximum="255"
+              Value="{Binding Alpha, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Alpha"/>
+        </Grid>
+      </StackPanel>
+    </DataTemplate>
+  </UserControl.Resources>
+  <Border BorderBrush="{StaticResource Outline}" BorderThickness="0,0,0,1" Padding="3,4">
+    <StackPanel>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="1.1*"/>
+          <ColumnDefinition Width="1*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+          <TextBlock Text="{Binding Option.Title}" TextWrapping="Wrap" FontSize="13" ToolTip="{Binding Help}"/>
+          <TextBlock Text="{Binding Option.Key}" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11"
+              Foreground="{StaticResource MutedText}"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <DockPanel LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+              <Button Content="Browse…" Click="Browse" Padding="7,2" MinHeight="24" Margin="2,0"
+                  Visibility="{Binding CanBrowse, Converter={StaticResource VisibleWhenTrue}}"/>
+              <Button Content="{Binding ApplyLabel}" Command="{Binding ApplyCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+                  Visibility="{Binding NeedsApply, Converter={StaticResource VisibleWhenTrue}}"/>
+              <Button Content="↺" Command="{Binding ResetCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+                  Visibility="{Binding CanReset, Converter={StaticResource VisibleWhenTrue}}" ToolTip="{Binding ResetLabel}"
+                  AutomationProperties.Name="{Binding ResetLabel}"/>
+            </StackPanel>
+            <StackPanel VerticalAlignment="Center">
+              <CheckBox IsChecked="{Binding ToggleValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                  Visibility="{Binding IsToggle, Converter={StaticResource VisibleWhenTrue}}" MinHeight="22"
+                  AutomationProperties.Name="{Binding Option.Title}"/>
+              <ComboBox ItemsSource="{Binding Choices}"
+                  SelectedItem="{Binding PickedChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                  Visibility="{Binding IsChoice, Converter={StaticResource VisibleWhenTrue}}" HorizontalAlignment="Stretch"
+                  MinHeight="26" Padding="6,1" AutomationProperties.Name="{Binding Option.Title}"/>
+              <DockPanel Visibility="{Binding IsText, Converter={StaticResource VisibleWhenTrue}}" LastChildFill="True">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Unit}" Visibility="{Binding HasUnit, Converter={StaticResource VisibleWhenTrue}}"
+                    Foreground="{StaticResource MutedText}" FontSize="11" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                <Slider DockPanel.Dock="Left" Width="92" Margin="0,0,6,0" Minimum="{Binding Minimum}" Maximum="{Binding Maximum}"
+                    Value="{Binding SliderValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" x:Name="ValueSlider"
+                    Visibility="{Binding IsSlider, Converter={StaticResource VisibleWhenTrue}}"
+                    AutomationProperties.Name="{Binding Option.Title}"/>
+                <TextBox Text="{Binding Draft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="26" Padding="6,2"
+                    AutomationProperties.Name="{Binding Option.Key}" AcceptsReturn="{Binding IsList}" TextWrapping="Wrap"
+                    ToolTip="{Binding Hint}"/>
+              </DockPanel>
+              <ToggleButton Content="{Binding EditLabel}"
+                  IsChecked="{Binding EditorOpen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="24" Padding="6,1"
+                  Visibility="{Binding IsComplex, Converter={StaticResource VisibleWhenTrue}}" HorizontalAlignment="Left"/>
+              <Button Content="Inspect" Command="{Binding InspectCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+                  Visibility="{Binding IsInspection, Converter={StaticResource VisibleWhenTrue}}" HorizontalAlignment="Left"/>
+              <TextBlock Text="{Binding InactiveReason}"
+                  Visibility="{Binding IsUnavailable, Converter={StaticResource VisibleWhenTrue}}" TextWrapping="Wrap"
+                  FontSize="11" Foreground="{StaticResource MutedText}"/>
+            </StackPanel>
+          </DockPanel>
+        </StackPanel>
+        <ToggleButton Content="⋯" IsChecked="{Binding DetailsOpen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+            MinHeight="24" Padding="6,1" Grid.Column="2" Margin="5,0,0,0" VerticalAlignment="Center" Background="Transparent"
+            BorderThickness="0" ToolTip="Option details" AutomationProperties.Name="Option details"/>
+      </Grid>
+      <ContentControl x:Name="ExtraEditor" HorizontalContentAlignment="Stretch" IsTabStop="False"/>
+      <StackPanel Visibility="{Binding IsProfile, Converter={StaticResource VisibleWhenTrue}}">
+        <TextBlock Text="Profile name"/>
+        <TextBox Text="{Binding Browser.ProfileName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="26"
+            Padding="6,2" AutomationProperties.Name="Profile name"/>
+        <Button Content="Save profile as…" Click="SaveProfile" Padding="7,2" MinHeight="24" Margin="2,0"
+            HorizontalAlignment="Left"/>
+      </StackPanel>
+      <Button Content="Export current file" Command="{Binding ExportCommand}" Padding="7,2" MinHeight="24" Margin="2,0"
+          Visibility="{Binding IsExport, Converter={StaticResource VisibleWhenTrue}}" HorizontalAlignment="Left"
+          IsEnabled="{Binding CanStartExport}"/>
+      <StackPanel Visibility="{Binding DetailsOpen, Converter={StaticResource VisibleWhenTrue}}" Margin="0,6,0,3">
+        <TextBlock Text="{Binding Policy}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+        <TextBlock Text="{Binding Help}" TextWrapping="Wrap"/>
+        <TextBlock Text="{Binding Conditions}" TextWrapping="Wrap" Foreground="{StaticResource MutedText}"/>
+        <TextBlock Text="{Binding Related}" TextWrapping="Wrap" Foreground="{StaticResource MutedText}"/>
+        <TextBlock Text="{Binding Hint}" TextWrapping="Wrap" Foreground="{StaticResource MutedText}"/>
+        <StackPanel Orientation="Horizontal" Visibility="{Binding ShowCurrent, Converter={StaticResource VisibleWhenTrue}}">
+          <TextBlock Text="Current value  " Foreground="{StaticResource MutedText}"/>
+          <TextBlock Text="{Binding Current}" TextWrapping="Wrap"/>
+        </StackPanel>
+        <TextBlock Text="{Binding Saved}" TextWrapping="Wrap" Foreground="{StaticResource MutedText}"/>
+        <Button Content="Copy option name" Click="CopyKey" Padding="7,2" MinHeight="24" Margin="2,0" HorizontalAlignment="Left"/>
+      </StackPanel>
+      <TextBlock Text="{Binding Feedback}" TextWrapping="Wrap"
+          Visibility="{Binding ShowFeedback, Converter={StaticResource VisibleWhenTrue}}" FontSize="11"
+          Foreground="{StaticResource MutedText}"/>
+      <TextBlock Text="{Binding Inspection}" TextWrapping="Wrap"
+          Visibility="{Binding HasInspection, Converter={StaticResource VisibleWhenTrue}}" FontFamily="Consolas"/>
+    </StackPanel>
+  </Border>
+</UserControl>

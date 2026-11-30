@@ -25,6 +25,7 @@ public abstract record EditorSpec(EditorKind Kind, EditorCommit Commit)
     public double? Step { get; init; }
     public string? Syntax { get; init; }
     public string? MaximumFrom { get; init; }
+    public char? ListSeparator { get; init; }
     public string? ChoicesProperty { get; init; }
     public ImmutableArray<string> Choices { get; init; } = [];
 }

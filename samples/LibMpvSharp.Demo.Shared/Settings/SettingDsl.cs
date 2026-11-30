@@ -34,7 +34,8 @@ public static class SettingDsl
     public static Editor<string> Color() => new(EditorKind.Color, EditorCommit.Confirm);
     public static Editor<string> FilePicker() => new(EditorKind.File, EditorCommit.Confirm);
     public static Editor<string> FolderPicker() => new(EditorKind.Folder, EditorCommit.Confirm);
-    public static Editor<ImmutableArray<string>> OrderedList() => new(EditorKind.OrderedList, EditorCommit.EndOfEdit);
+    public static Editor<ImmutableArray<string>> OrderedList(char? separator = null) =>
+        new(EditorKind.OrderedList, EditorCommit.EndOfEdit) { ListSeparator = separator };
     public static Editor<ImmutableArray<string>> FileList() => new(EditorKind.FileList, EditorCommit.EndOfEdit);
     public static Editor<ImmutableArray<KeyValueEntry>> KeyValues() => new(EditorKind.KeyValues, EditorCommit.EndOfEdit);
     public static Editor<ImmutableArray<ObjectEntry>> FilterChain() => new(EditorKind.FilterChain, EditorCommit.EndOfEdit);

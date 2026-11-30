@@ -128,7 +128,7 @@ public static partial class PlayerSettingsCatalog
             ]),
             Group("Compressed audio passthrough",
             [
-                Option("audio-spdif", "Codecs allowed for passthrough", OrderedList(), Mpv.RecreateOutput)
+                Option("audio-spdif", "Codecs allowed for passthrough", OrderedList(','), Mpv.RecreateOutput)
                     .Description("Codecs: ac3, dts, dts-hd, eac3, truehd, dsd. Used for S/PDIF or HDMI. DSD also requires exclusive output and a DoP-compatible device."),
             ]),
             Group("Buffering and device keepalive",
@@ -237,7 +237,7 @@ public static partial class PlayerSettingsCatalog
         [
             Group("Audio decoder",
             [
-                Option("ad", "Preferred audio decoders", OrderedList(), Mpv.Live)
+                Option("ad", "Preferred audio decoders", OrderedList(','), Mpv.Live)
                     .Description("List decoder names in priority order. Automatic selection is usually preferable. Changes reinitialize the audio decoder."),
                 Option("ad-lavc-threads", "Audio decoding threads", Integer("threads"), Mpv.Live)
                     .Description("0 selects automatically. Threading support depends on the codec. Changes may reinitialize the decoder."),

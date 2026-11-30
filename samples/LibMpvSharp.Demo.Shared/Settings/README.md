@@ -35,4 +35,16 @@ The editor is a slider with numeric input. It commits at the end of an edit and 
 | `Mpv.Action` / `Mpv.ExportJob` / `Mpv.InspectOnly` | Run on explicit request / configure an export job / inspect diagnostic information |
 | `HostBinding<T>` / `ProfileFieldBinding<T>` / `CommandBinding<T>` | Address a host setting / a profile file field / an mpv command with arguments |
 
-These bindings describe the demo's intended application policy. `EffectiveWhen` stores a condition and its explanation as text. Runtime state, device availability, and uncommitted edits belong to the player integration.
+## Using the settings window
+
+Open **Settings** on the player toolbar. Choose a page in the section tree, or search all pages using a title or an mpv option name (with or without `--`). Edit settings inline and collapse groups by their header. The row menu (⋯) shows the active value, application timing and any saved preference. Conditions explain when an option takes effect. A build-specific or host-owned entry can remain visible with a reason when it cannot be edited.
+
+**Apply** commits the current draft. Toggles and closed choices commit on selection. List editors let you add, edit, remove and reorder entries before applying the list. Filter and output objects expose their name, label, enabled flag and mpv parameters. The volume slider follows `volume-max`. The device picker queries the running player. **Clear override** restores the inherited value immediately when the session has a reliable original value, or indicates the file transition or restart needed.
+
+## Application and storage
+
+`SettingsBrowser` owns navigation and draft values for one window. `SettingsSession` belongs to the player and is shared with its transport controls. Realized editor rows read native metadata and observe their options and dynamic limits or devices. Scrolling and collapsing groups release those observations while preserving drafts. An `on_load` hook installs next-file preferences as file-local options for manual loads and automatic playlist transitions. Video output edits release and reattach the presenter. Startup-only options are supplied in the player creation callback.
+
+Each frontend saves to its own JSON file under the local application data directory, in `LibMpvSharp/demo`. The `host` object contains presenter, window and demo preferences. The `mpv` object contains explicitly committed playback options. Lists are stored as ordered arrays. Legacy flat settings migrate on the next save; values equal to the old panel's initial values inherit the current mpv configuration. Storage uses a debounced atomic replacement and flushes on close.
+
+Diagnostics run on request. Command arguments are entered one per line. Export options are staged for a dedicated libmpv instance. Select one new output path and use **Export current file** while a source is open. Closing the settings window cancels an active export. Profile fields can be written to a named section in a separate configuration file. Actions, export destinations and profile fields are excluded from startup replay.

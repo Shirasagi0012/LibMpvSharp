@@ -19,7 +19,7 @@ public static partial class PlayerSettingsCatalog
             ]),
             Group("Software decoding",
             [
-                Option("vd", "Video decoder priority", OrderedList(), Mpv.OnNextFile),
+                Option("vd", "Video decoder priority", OrderedList(','), Mpv.OnNextFile),
                 Option("vd-lavc-threads", "Software decoding threads", Integer("threads"), Mpv.OnNextFile),
                 Option("vd-lavc-fast", "Allow faster, less accurate decoding", Toggle(), Mpv.OnNextFile),
                 Option("vd-lavc-bitexact", "Bit-exact decoding", Toggle(), Mpv.OnNextFile),
@@ -34,7 +34,7 @@ public static partial class PlayerSettingsCatalog
             [
                 Option("hwdec", "Hardware decoding priority", OrderedList(), Mpv.Live)
                     .Description("Accepts no, auto, auto-copy, and specific hardware decoding methods. The method actually used depends on the device and stream."),
-                Option("hwdec-codecs", "Codecs allowed for hardware decoding", OrderedList(), Mpv.OnNextFile),
+                Option("hwdec-codecs", "Codecs allowed for hardware decoding", OrderedList(','), Mpv.OnNextFile),
                 Option("hwdec-extra-frames", "Extra hardware decoding frames", FormatValue("auto | frame count"), Mpv.OnNextFile)
                     .RelatedTo("interpolation").RelatedTo("deinterlace"),
                 Option("hwdec-image-format", "Hardware decoding pixel format", Text(), Mpv.RecreateOutput),

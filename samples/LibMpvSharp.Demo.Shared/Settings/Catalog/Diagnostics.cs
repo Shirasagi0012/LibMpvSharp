@@ -47,7 +47,7 @@ public static partial class PlayerSettingsCatalog
                     .EffectiveWhen("ao=null", "The null audio output uses this setting to simulate device behavior."),
                 Option("ao-null-broken-delay", "Simulate incorrect latency reports", Toggle(), Mpv.RecreateOutput)
                     .EffectiveWhen("ao=null", "The null audio output uses this setting to simulate device behavior."),
-                Option("ao-null-channel-layouts", "Supported channel layouts", OrderedList(), Mpv.RecreateOutput)
+                Option("ao-null-channel-layouts", "Supported channel layouts", OrderedList(','), Mpv.RecreateOutput)
                     .EffectiveWhen("ao=null", "The null audio output uses this setting to simulate device behavior."),
                 Option("ao-null-format", "Simulated device sample format", Text(), Mpv.RecreateOutput)
                     .EffectiveWhen("ao=null", "The null audio output uses this setting to simulate device behavior.")

@@ -21,7 +21,7 @@ public sealed class SettingsStore(string path) : IDisposable
         try
         {
             using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            return JsonSerializer.Deserialize(stream, SettingsJsonContext.Default.PlayerSettings) ?? new();
+            return PlayerSettings.Read(stream);
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
