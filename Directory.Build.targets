@@ -1,0 +1,31 @@
+<Project>
+  <PropertyGroup Condition="'$(UseMpvNativeRuntime)' == 'true'">
+    <MpvNativeFlavor Condition="'$(MpvNativeFlavor)' == ''">LGPL</MpvNativeFlavor>
+    <MpvNativeRid Condition="'$(MpvNativeRid)' == ''">$(RuntimeIdentifier)</MpvNativeRid>
+    <MpvNativeRid Condition="'$(MpvNativeRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</MpvNativeRid>
+    <MpvNativeVersion Condition="'$(MpvNativeVersion)' == '' and '$(UseNativeNuGet)' == 'true'">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)tools/libmpv.lock.json')), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</MpvNativeVersion>
+    <_MpvArtifacts>$(MSBuildThisFileDirectory)artifacts</_MpvArtifacts>
+    <_MpvStage>$(_MpvArtifacts)/native/$(MpvNativeFlavor.ToUpperInvariant())/$(MpvNativeRid)</_MpvStage>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(UseMpvNativeRuntime)' == 'true' and '$(UseNativeNuGet)' == 'true' and Exists('$(_MpvArtifacts)/packages')">
+    <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(_MpvArtifacts)/packages</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseMpvNativeRuntime)' == 'true' and '$(UseNativeNuGet)' == 'true'">
+    <PackageReference Include="LibMpvSharp.Native.$(MpvNativeFlavor).$(MpvNativeRid)" VersionOverride="[$(MpvNativeVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseMpvNativeRuntime)' == 'true' and '$(UseNativeNuGet)' != 'true' and Exists('$(_MpvStage)')">
+    <None Include="$(_MpvStage)/*"
+          Exclude="$(_MpvStage)/LICENSE.*;$(_MpvStage)/NOTICE.txt;$(_MpvStage)/provenance.json;$(_MpvStage)/*.a"
+          Link="runtimes/$(MpvNativeRid)/native/%(Filename)%(Extension)"
+          CopyToOutputDirectory="IfDifferent"
+          CopyToPublishDirectory="IfDifferent" />
+  </ItemGroup>
+
+  <Target Name="CheckLocalLibMpv" BeforeTargets="PrepareForBuild"
+          Condition="'$(UseMpvNativeRuntime)' == 'true' and '$(UseNativeNuGet)' != 'true' and $(MpvNativeRid.StartsWith('win-')) and !Exists('$(_MpvStage)/libmpv-2.dll')">
+    <Warning Text="Missing libmpv for $(MpvNativeRid). Run: python tools/fetch-libmpv.py --flavor $(MpvNativeFlavor) --rid $(MpvNativeRid)" />
+  </Target>
+</Project>

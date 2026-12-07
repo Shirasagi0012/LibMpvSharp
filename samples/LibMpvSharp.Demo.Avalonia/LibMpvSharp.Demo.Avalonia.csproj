@@ -5,16 +5,15 @@
     <IsPackable>false</IsPackable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <UseMpvNativeRuntime>true</UseMpvNativeRuntime>
   </PropertyGroup>
-
-  <Import Project="../../eng/native/NativeRuntime.props" />
 
   <ItemGroup>
     <ProjectReference Include="../../LibMpvSharp.Avalonia/LibMpvSharp.Avalonia.csproj" />
     <ProjectReference Include="../LibMpvSharp.Demo.Shared/LibMpvSharp.Demo.Shared.csproj" />
-    <PackageReference Include="Avalonia.Desktop" Version="12.2.0" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
-    <PackageReference Include="Avalonia.Wayland" Version="12.2.0" />
-    <PackageReference Include="AvaloniaUI.DiagnosticsSupport" Version="2.2.3" Condition="'$(Configuration)' == 'Debug'" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="Avalonia.Wayland" />
+    <PackageReference Include="AvaloniaUI.DiagnosticsSupport" Condition="'$(Configuration)' == 'Debug'" />
   </ItemGroup>
 </Project>
