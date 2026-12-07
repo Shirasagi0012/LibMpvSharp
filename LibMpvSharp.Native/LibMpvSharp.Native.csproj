@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <MpvFlavor Condition="'$(MpvFlavor)' == ''">LGPL</MpvFlavor>
+    <MpvFlavor>$(MpvFlavor.ToUpperInvariant())</MpvFlavor>
+    <MpvRid Condition="'$(MpvRid)' == ''">win-x64</MpvRid>
+    <_MpvStage>$(MSBuildThisFileDirectory)../artifacts/native/$(MpvFlavor)/$(MpvRid)</_MpvStage>
+
+    <PackageId>LibMpvSharp.Native.$(MpvFlavor).$(MpvRid)</PackageId>
+    <PackageVersion Condition="'$(PackageVersion)' == '' and '$(Version)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../tools/libmpv.lock.json')), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</PackageVersion>
+    <Description>Upstream libmpv ($(MpvFlavor)) native runtime for $(MpvRid).</Description>
+    <PackageLicenseExpression>$(MpvFlavor)-3.0-or-later</PackageLicenseExpression>
+    <PackageReadmeFile />
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <NoBuild>true</NoBuild>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+
+  <Target Name="CheckStagedNativeAssets" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(_MpvStage)/LICENSE.$(MpvFlavor)')"
+           Text="Staged native assets not found in '$(_MpvStage)'. Run: python tools/fetch-libmpv.py --flavor $(MpvFlavor) --rid $(MpvRid)" />
+  </Target>
+
+  <ItemGroup>
+    <None Remove="$(MSBuildThisFileDirectory)../README.md" />
+    <None Include="$(_MpvStage)/*"
+          Exclude="$(_MpvStage)/LICENSE.*;$(_MpvStage)/NOTICE.txt;$(_MpvStage)/provenance.json;$(_MpvStage)/*.a"
+          Pack="true" PackagePath="runtimes/$(MpvRid)/native/" />
+    <None Include="$(_MpvStage)/LICENSE.$(MpvFlavor)" Pack="true" PackagePath="/" />
+    <None Include="$(_MpvStage)/provenance.json" Condition="Exists('$(_MpvStage)/provenance.json')" Pack="true" PackagePath="/" />
+    <None Include="NOTICE.txt" Pack="true" PackagePath="/" />
+    <None Include="licenses/COPYING.GPLv3" Pack="true" PackagePath="licenses/" />
+    <None Include="licenses/COPYING.LGPLv3" Pack="true" PackagePath="licenses/" />
+    <None Include="buildTransitive/NativeFlavor.targets" Pack="true" PackagePath="buildTransitive/$(PackageId).targets" />
+  </ItemGroup>
+</Project>

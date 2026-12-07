@@ -1,0 +1,13 @@
+LibMpvSharp redistributes the upstream mpv build and its runtime companions
+unchanged. LICENSE.LGPL or LICENSE.GPL in this package is the license text
+shipped by mpv. The Windows DLL links FFmpeg built with --enable-version3;
+the v3 license texts are in licenses/. Copyright belongs to the mpv authors
+and the respective third-party authors.
+
+Upstream mpv: https://github.com/mpv-player/mpv
+FFmpeg source: https://github.com/FFmpeg/FFmpeg
+Dependency build recipes: https://github.com/FFmpeg-Builds/FFmpeg-Builds
+libbluray Java companions: https://code.videolan.org/videolan/libbluray
+
+See provenance.json in this package for the exact mpv commit, flavor,
+GitHub Actions run ID, upstream artifact ID, and file SHA-256 digests.

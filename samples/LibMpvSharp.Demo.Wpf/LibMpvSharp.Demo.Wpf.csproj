@@ -4,10 +4,10 @@
     <TargetFramework>net11.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <IsPackable>false</IsPackable>
+    <UseMpvNativeRuntime>true</UseMpvNativeRuntime>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../LibMpvSharp.Wpf/LibMpvSharp.Wpf.csproj" />
     <ProjectReference Include="../LibMpvSharp.Demo.Shared/LibMpvSharp.Demo.Shared.csproj" />
   </ItemGroup>
-  <Import Project="../../eng/native/NativeRuntime.props" />
 </Project>

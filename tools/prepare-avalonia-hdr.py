@@ -9,9 +9,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parent.parent
 COMMIT = "a3417cae7c8fcb1823a040ce227fcfcd7edb0522"
-VERSION = ET.parse(ROOT / "Directory.Build.props").findtext(".//AvaloniaHdrVersion")
+VERSION = "12.2.0-a3417ca"
 
 
 def main():

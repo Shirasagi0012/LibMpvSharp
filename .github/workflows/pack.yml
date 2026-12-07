@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       native_version:
-        description: Native package version (defaults to native.lock.json)
+        description: Native package version (defaults to tools/libmpv.lock.json)
         type: string
       flavors:
         description: Native flavors to pack and test
@@ -32,7 +32,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Build pinned Avalonia desktop packages
-        run: python eng/avalonia/prepare.py https://github.com/shirasagi0012/Avalonia.git
+        run: python tools/prepare-avalonia-hdr.py https://github.com/shirasagi0012/Avalonia.git
       - uses: actions/upload-artifact@v7
         with:
           name: avalonia-hdr-feed
@@ -51,7 +51,7 @@ jobs:
         with:
           global-json-file: global.json
       - id: select
-        name: Select native version and test matrix
+        name: Select native version and matrix
         env:
           NATIVE_VERSION: ${{ inputs.native_version }}
           FLAVORS: ${{ inputs.flavors }}
@@ -59,21 +59,36 @@ jobs:
         run: |
           import json, os
           from pathlib import Path
-          lock = json.loads(Path("eng/native/native.lock.json").read_text())
+          lock = json.loads(Path("tools/libmpv.lock.json").read_text())
           version = os.environ["NATIVE_VERSION"] or lock["version"]
-          flavors = os.environ["FLAVORS"]
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"version={version}", file=output)
-              print("flavors=" + json.dumps(["LGPL", "GPL"] if flavors == "all" else [flavors.upper()]), file=output)
-      - name: Fetch and pack locked upstream builds
+          flavors = ["LGPL", "GPL"] if os.environ["FLAVORS"] == "all" else [os.environ["FLAVORS"].upper()]
+          rids = list(lock["runtimes"])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={version}", file=out)
+              print("flavors=" + json.dumps(flavors), file=out)
+              print("rids=" + json.dumps(rids), file=out)
+      - name: Fetch locked upstream libmpv builds
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FLAVORS: ${{ inputs.flavors }}
           MIRROR: ${{ inputs.mirror_base_url }}
+        run: |
+          args=(--flavor "$FLAVORS" --rid all)
+          if [ -n "$MIRROR" ]; then args+=(--mirror-base-url "$MIRROR"); fi
+          python tools/fetch-libmpv.py "${args[@]}"
+      - name: Pack per-RID native packages
+        env:
+          FLAVORS: ${{ steps.select.outputs.flavors }}
+          RIDS: ${{ steps.select.outputs.rids }}
           NATIVE_VERSION: ${{ steps.select.outputs.version }}
         run: |
-          python eng/native/prepare.py fetch --flavor "$FLAVORS" --mirror-base-url "$MIRROR"
-          python eng/native/prepare.py pack --flavor "$FLAVORS" --version "$NATIVE_VERSION"
+          for flavor in $(jq -r '.[]' <<< "$FLAVORS"); do
+            for rid in $(jq -r '.[]' <<< "$RIDS"); do
+              dotnet pack LibMpvSharp.Native/LibMpvSharp.Native.csproj \
+                -p:MpvFlavor="$flavor" -p:MpvRid="$rid" --version "$NATIVE_VERSION" \
+                -o artifacts/packages
+            done
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: native-feed
@@ -111,7 +126,7 @@ jobs:
         run: |
           dotnet publish tests/LibMpvSharp.Tests -r win-x64 --no-self-contained -o artifacts/publish
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $lock = Get-Content eng/native/native.lock.json -Raw | ConvertFrom-Json -AsHashtable
+          $lock = Get-Content tools/libmpv.lock.json -Raw | ConvertFrom-Json -AsHashtable
           $expected = $lock.runtimes['win-x64'][$env:MpvNativeFlavor].files['libmpv-2.dll']
           if ((Get-FileHash artifacts/publish/libmpv-2.dll).Hash -ne $expected) { throw "Published libmpv digest mismatch" }
 
