@@ -235,9 +235,12 @@ public sealed class MpvVideoView : Control
 
     private async Task AttachAsync(MpvClient client, Presenter? failedSource, CancellationToken token)
     {
+        // Shared textures let mpv render off the UI thread. The Skia presenter
+        // reports a swap when the compositor consumes the frame.
+        var preferSharedTextures = OperatingSystem.IsWindows() || (OperatingSystem.IsLinux() && IsWayland);
         MpvAvaloniaBackend[] candidates = Backend != MpvAvaloniaBackend.Auto
             ? [Backend]
-            : !OperatingSystem.IsWindows()
+            : !preferSharedTextures
                 ? [MpvAvaloniaBackend.OpenGl]
                 : failedSource switch
                 {

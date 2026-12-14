@@ -42,6 +42,22 @@ OpenGL and D3D11 contexts accept `MpvGpuRenderFrameOptions` for vertical flippin
 
 In Avalonia and WPF, bind the view's `Player` property. Avalonia hosts can await `view.DetachAsync()` while the UI dispatcher is running to release the view's rendering resources before handing the player to another view or disposing it. When an Avalonia view unbinds a player with video enabled, it switches the player to mpv's `null` video output and restores the selected track. Playback can continue without a visible video surface. Inside a client event handler, use `DisposeAsync` and yield back to the event pump so it can finish the current callback.
 
+### Native Wayland presentation
+
+On Linux with Avalonia's native Wayland backend, `Auto` tries `SkiaCustomVisual`, then
+`CompositionSurface`, then `OpenGl`. The first two render on a worker thread and require
+compatible DMA-BUF export and import. Check `MpvVideoView.ActiveBackend` to see which path
+was selected. Set `Backend` explicitly to test a single path. X11 keeps its OpenGL default.
+
+The demo's mpv VO and decoder drop counters cover playback inside mpv. A window compositor
+can still skip a submitted frame. For end-to-end timing, compare distinct video frames
+using Wayland presentation feedback.
+
+To run the native Wayland smoke test, set `LIBMPV_TEST_WAYLAND_BACKEND` to the expected
+Auto selection (for example `SkiaCustomVisual`) and run `dotnet test tests/LibMpvSharp.Avalonia.Tests`.
+The test opens a window, plays a synthetic 60 FPS stream, switches to OpenGL while paused,
+resumes playback and detaches the view.
+
 ## Build and Run
 
 With the .NET 11 SDK installed, stage the locked Windows runtime (defaults to `LGPL` for the host RID) and run the full solution tests or demos:
