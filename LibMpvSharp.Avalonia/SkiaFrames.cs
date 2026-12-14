@@ -13,11 +13,10 @@ namespace LibMpvSharp.Avalonia;
 /// Zero-copy Skia compositor presenter driven by the render-thread animation clock
 /// (<see cref="OnAnimationFrameUpdate"/>), which executes before VisualOwnPropertiesUpdatePass
 /// in ServerCompositor.ExecuteGlobalPasses — eliminating the +1 VSync delay of SendHandlerMessage
-/// and eliminating per-frame UI-thread round-trips and CompositionBatch contention.
+/// and avoiding per-frame UI-thread round-trips during steady playback.
 /// </summary>
 internal sealed class SkiaFrames : CompositionCustomVisualHandler
 {
-    private const int IdleGraceTicks = 30;
     private static readonly object WakeMessage = new();
     private sealed record Retire(SharedFrame? Frame, TaskCompletionSource Done);
 
@@ -30,47 +29,56 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler
     private FrameSlot? _ready;
     private Texture? _current;
     private bool _stopped;
-    private bool _clockActive;
-    private bool _wakeScheduled;
-    private int _idleTicks;
+    private readonly SkiaFrameClock _clock;
 
     public CompositionCustomVisual Visual { get; }
 
-    public SkiaFrames(Compositor compositor, Action<Exception> failed, Action onSwapped, Action<FrameSlot> returnSlot)
+    public SkiaFrames(Compositor compositor, Action<Exception> failed, Action onSwapped,
+        Action<FrameSlot> returnSlot, bool wayland)
     {
         _failed = failed;
         _onSwapped = onSwapped;
         _returnSlot = returnSlot;
+        _clock = new(wayland);
         Visual = compositor.CreateCustomVisual(this);
     }
 
-    public void Publish(FrameSlot slot)
+    public int Publish(FrameSlot slot)
     {
         bool needWake;
+        int waitMs;
         lock (_mailboxLock)
         {
-            if (_stopped) return;
+            if (_stopped) return Timeout.Infinite;
             if (_ready != null)
                 _returnSlot(_ready);
             _ready = slot;
-            _idleTicks = 0;
-
-            needWake = !_clockActive && !_wakeScheduled;
-            if (needWake)
-                _wakeScheduled = true;
+            waitMs = _clock.Publish(Environment.TickCount64, out needWake);
         }
 
-        if (needWake)
+        if (needWake) PostWake();
+        return waitMs;
+    }
+
+    public void WakeIfPending()
+    {
+        lock (_mailboxLock)
         {
-            Dispatcher.UIThread.Post(() =>
-            {
-                lock (_mailboxLock)
-                {
-                    if (_stopped) return;
-                }
-                Visual.SendHandlerMessage(WakeMessage);
-            }, DispatcherPriority.Send);
+            if (_stopped || _ready == null || !_clock.TryScheduleWake()) return;
         }
+        PostWake();
+    }
+
+    private void PostWake()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            lock (_mailboxLock)
+            {
+                if (_stopped) return;
+            }
+            Visual.SendHandlerMessage(WakeMessage);
+        }, DispatcherPriority.Send);
     }
 
     public Task RetireAsync(SharedFrame? frame = null)
@@ -97,10 +105,7 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler
             case var msg when ReferenceEquals(msg, WakeMessage):
                 lock (_mailboxLock)
                 {
-                    _wakeScheduled = false;
-                    if (_stopped) return;
-                    _clockActive = true;
-                    _idleTicks = 0;
+                    if (_stopped || !_clock.OnWake(_ready != null)) return;
                 }
                 Invalidate();
                 RegisterForNextAnimationFrameUpdate();
@@ -131,8 +136,6 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler
                 lock (_mailboxLock)
                 {
                     _stopped = true;
-                    _clockActive = false;
-                    _wakeScheduled = false;
                     _ready = null;
                 }
                 break;
@@ -145,26 +148,9 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler
         bool keepAlive;
         lock (_mailboxLock)
         {
-            if (_stopped)
-            {
-                _clockActive = false;
-                return;
-            }
+            if (_stopped) return;
             hasReady = _ready != null;
-            if (hasReady)
-            {
-                _idleTicks = 0;
-                keepAlive = true;
-            }
-            else if (++_idleTicks < IdleGraceTicks)
-            {
-                keepAlive = true;
-            }
-            else
-            {
-                _clockActive = false;
-                keepAlive = false;
-            }
+            keepAlive = _clock.Tick(hasReady);
         }
 
         if (hasReady)
@@ -182,6 +168,7 @@ internal sealed class SkiaFrames : CompositionCustomVisualHandler
         {
             nextSlot = _ready;
             _ready = null;
+            if (nextSlot != null) _clock.Taken(Environment.TickCount64);
         }
 
         try

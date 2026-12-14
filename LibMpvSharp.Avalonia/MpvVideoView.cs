@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Platform;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Rendering.Composition;
@@ -84,6 +85,7 @@ public sealed class MpvVideoView : Control
         Math.Max(1, (int)Math.Round(Bounds.Width * (_root?.RenderScaling ?? 1))),
         Math.Max(1, (int)Math.Round(Bounds.Height * (_root?.RenderScaling ?? 1))));
     internal bool IsX11 => _root?.TryGetPlatformHandle()?.HandleDescriptor == "XID";
+    internal bool IsWayland => _root?.PlatformImpl?.TryGetFeature<IWaylandOptionsToplevelImplFeature>() != null;
     internal Compositor Compositor => ElementComposition.GetElementVisual(this)?.Compositor
         ?? throw new PlatformNotSupportedException("The window has no compositor.");
 
@@ -253,8 +255,11 @@ public sealed class MpvVideoView : Control
     private async Task AttachAsync(MpvClient client, Exception? failure, CancellationToken token)
     {
         var volume = _root?.PlatformImpl?.TryGetFeature<IPlatformSurfaceColorVolumeFeature>();
+        // Shared textures let mpv render off the UI thread. The Skia presenter
+        // reports a swap when the compositor consumes the frame.
+        var preferSharedTextures = OperatingSystem.IsWindows() || (OperatingSystem.IsLinux() && IsWayland);
         MpvAvaloniaBackend[] candidates = Backend != MpvAvaloniaBackend.Auto ? [Backend]
-            : OperatingSystem.IsWindows()
+            : preferSharedTextures
                 ? [MpvAvaloniaBackend.SkiaCustomVisual, MpvAvaloniaBackend.CompositionSurface, MpvAvaloniaBackend.OpenGl]
                 : [MpvAvaloniaBackend.OpenGl];
 
@@ -262,7 +267,7 @@ public sealed class MpvVideoView : Control
         if (HdrMode == MpvHdrMode.Auto && volume != null && Backend != MpvAvaloniaBackend.NativeWindow)
         {
             attempts.AddRange(candidates.Select(b => (b, true)));
-            if (Backend == MpvAvaloniaBackend.Auto && OperatingSystem.IsLinux())
+            if (Backend == MpvAvaloniaBackend.Auto && OperatingSystem.IsLinux() && !preferSharedTextures)
                 attempts.AddRange([(MpvAvaloniaBackend.SkiaCustomVisual, true), (MpvAvaloniaBackend.CompositionSurface, true)]);
         }
         attempts.AddRange(candidates.Select(b => (b, false)));

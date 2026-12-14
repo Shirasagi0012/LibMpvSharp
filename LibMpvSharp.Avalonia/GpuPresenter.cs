@@ -40,7 +40,7 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
         cancellation.ThrowIfCancellationRequested();
         if (skia)
         {
-            _skia = new SkiaFrames(compositor, ReportError, OnFrameSwapped, _freeSlots.Add);
+            _skia = new SkiaFrames(compositor, ReportError, OnFrameSwapped, _freeSlots.Add, View.IsWayland);
             _visual = _skia.Visual;
         }
         else
@@ -113,11 +113,19 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
     private void RenderFrames(FrameProducer producer, ICompositionGpuInterop interop)
     {
         var slots = new List<FrameSlot>(SlotCount);
+        var waitMs = Timeout.Infinite;
         try
         {
             while (true)
             {
-                _wake.WaitOne();
+                // mpv can wait for ReportSwap before issuing its next update. Reuse this
+                // worker's wait for a single check if Wayland consumed its last callback.
+                if (!_wake.WaitOne(waitMs))
+                {
+                    waitMs = Timeout.Infinite;
+                    _skia!.WakeIfPending();
+                    continue;
+                }
                 if (_stopping) break;
 
                 var force = Interlocked.Exchange(ref _force, 0) != 0;
@@ -142,7 +150,7 @@ internal sealed class GpuPresenter(MpvVideoView view, MpvClient client, bool ski
                 Hdr?.Options.Apply(target);
                 slot.Frame.Render(skia ? 1 : whiteScale);
                 if (_skia != null)
-                    _skia.Publish(slot);
+                    waitMs = _skia.Publish(slot);
                 else
                     PublishSurfaceSlot(slot);
                 Hdr?.Report(hdr);
