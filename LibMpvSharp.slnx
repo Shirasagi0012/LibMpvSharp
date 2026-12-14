@@ -14,6 +14,9 @@
     <Project Path="tests/LibMpvSharp.Wpf.Tests/LibMpvSharp.Wpf.Tests.csproj" />
   </Folder>
   <Project Path="LibMpv.Interop/LibMpv.Interop.csproj" />
+  <Project Path="LibMpvSharp.Native/LibMpvSharp.Native.csproj">
+    <Build Project="false" />
+  </Project>
   <Project Path="LibMpvSharp/LibMpvSharp.csproj" />
   <Project Path="tests/LibMpvSharp.Tests/LibMpvSharp.Tests.csproj" />
 </Solution>
