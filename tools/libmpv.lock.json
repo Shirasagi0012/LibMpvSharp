@@ -1,8 +1,8 @@
 {
   "repository": "mpv-player/mpv",
-  "commit": "1eab28e7b5adab874dbe3dc5bb3883ec34be3d94",
-  "runId": 45766078513,
-  "version": "0.42.1-dev.232.g1eab28e7b.1",
+  "commit": "075e1ff43740284d51667bceabaa5002881e8e78",
+  "runId": 49366719838,
+  "version": "0.42.1-dev.280.g075e1ff43.1",
   "headers": {
     "include/mpv/client.h": "ba4e134b75ad48ccda90c56292b04a5222b815795682bfb946300ab6edbbb12a",
     "include/mpv/render.h": "56952833d52fd6e8ac699c06b34ae87a219e4f80e592cafbd18422734ccbd51e",
@@ -13,45 +13,45 @@
   "runtimes": {
     "win-x64": {
       "LGPL": {
-        "id": 15092178032,
-        "sha256": "5c556a3da2feb8783a1d4033bf6c0e9d7851ed51fc55bdc8a821e3c4447f3281",
+        "id": 16800581489,
+        "sha256": "0d557bef94ce271083b86a506072bc13aca01a9e96f416700e5b6d03048680a1",
         "files": {
           "LICENSE.LGPL": "72b672113d642cbb8ef5dcc76938db801983c56e50b1400ab930f1a64d6dc8d9",
-          "libbluray-awt-j2se-1.5.1.jar": "170613b06a1f6fb6cf194d99bfaf7045a7ce203225a7295cce081b44f8ca7863",
-          "libbluray-j2se-1.5.1.jar": "192654505e8a006bd86e96fb8c1c5cf54adbb2152b26db46decf51853c33758d",
-          "libmpv-2.dll": "9a0e38e0e8f2ea3f2b56fc261e5a6e435ccfae7c716aa8bc96715a70482863ae"
+          "libbluray-awt-j2se-1.5.1.jar": "508ae927210907d653fe591302472bc4d1ef40276b290c075a646f8acdfb7d2e",
+          "libbluray-j2se-1.5.1.jar": "34e16d0b75d61ab3163714528fb7a287ca5d307811482864b93af313ea83d99a",
+          "libmpv-2.dll": "b44c046769ed977bd50f242f3cd7ab7f7f88e71d3812623e5d5551eedbb1f27e"
         }
       },
       "GPL": {
-        "id": 15092402658,
-        "sha256": "22cc66d0f5d31df91dbe995987a8a2b00a780fdcacb573172f9b7369879c1001",
+        "id": 16799896718,
+        "sha256": "da8015fc0011f68090330595116b2f23f0612661c5fc69bd27fa56ea82dc6131",
         "files": {
           "LICENSE.GPL": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
-          "libbluray-awt-j2se-1.5.1.jar": "6b5a731364cf3c09e9289d9be53482d9a3af1e2f752b382bc83475965057aac8",
-          "libbluray-j2se-1.5.1.jar": "858a5f6809cca0bb2d8ceab6a44f79b062e9b45e9cc915486c705e763b5a0071",
-          "libmpv-2.dll": "37af977cbc56d9fb7517a1481d61a4284149a54ee727be86b8de436de7363596"
+          "libbluray-awt-j2se-1.5.1.jar": "92f7860542c28329039dac2281bc9cc15c26a228e6dcc44bb20e3769ab69a293",
+          "libbluray-j2se-1.5.1.jar": "889f1536663d01b700dd26a68312459125d261518fe85f0fde3aa0aa5de11158",
+          "libmpv-2.dll": "06b9f9b19fb1fd3ba40f0c6866542597177561bc7d98c01167c620bdbb7b1096"
         }
       }
     },
     "win-arm64": {
       "LGPL": {
-        "id": 15091963238,
-        "sha256": "123a82181aa3af2ef160a2179a356422575b482fc193bd8fc5bcedce9b6ca394",
+        "id": 16797888049,
+        "sha256": "bc2d59598829f092fb63553124e65438b535e5bf8882d4f9c2b99e4488fee095",
         "files": {
           "LICENSE.LGPL": "72b672113d642cbb8ef5dcc76938db801983c56e50b1400ab930f1a64d6dc8d9",
-          "libbluray-awt-j2se-1.5.1.jar": "a07681cb80da85d41c989eba606e2585417b9fe40b53e672b10572405028f918",
-          "libbluray-j2se-1.5.1.jar": "df445ac7f8d65fd303c85ecef8455f71d4527e380523d36b23d282232c6cb7f5",
-          "libmpv-2.dll": "1f2205239836c75f4361673f1af39cffed96b63e890f173ab676cf2b4221329a"
+          "libbluray-awt-j2se-1.5.1.jar": "556dbe20765fa80bfaa392c17eb8413e08ab5530b685bcfc27f66271b7d5183b",
+          "libbluray-j2se-1.5.1.jar": "7826fffee77ef1f114b66741a1c7e65fbbba5f9fb14ef03d0eb869cab3b2630a",
+          "libmpv-2.dll": "9325edd6aa0fd26674c3d2a3eb033d4c29325cfa31375461ca2c17bb3734170a"
         }
       },
       "GPL": {
-        "id": 15092107815,
-        "sha256": "35919fb2ea2a14726704cdc13ded5d0b0deeece6b64b05c43344add0b6e9c3d4",
+        "id": 16799060365,
+        "sha256": "6b043c8efc47c39390466d31e8158faacf64bd6d094045c0698e71b49a9abbb2",
         "files": {
           "LICENSE.GPL": "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6",
-          "libbluray-awt-j2se-1.5.1.jar": "55128f1df205cc65fc2ad348408c8a829365e7eb7370ecc94dfed84fe30f26e0",
-          "libbluray-j2se-1.5.1.jar": "c3cca952792815b757f0274a9e1e1c1a688074709763f9aa75cc936b40db0807",
-          "libmpv-2.dll": "0dad8ea0f1667425755978e4e10829c695440a02991e8b830e95d0169ffdc011"
+          "libbluray-awt-j2se-1.5.1.jar": "9b020a36c23a4124576c1c74021c1d7c32d384f1ccbe516d2fdfc7ba6d75e34b",
+          "libbluray-j2se-1.5.1.jar": "229d989121420ed5bee849e71e27271f4e9255da76542578f8fed3f817e7e019",
+          "libmpv-2.dll": "e2d20c8c0ed391d2d35c191a07d0d476d81b87a79eaa2a4d8323bbd301aed1d1"
         }
       }
     }
