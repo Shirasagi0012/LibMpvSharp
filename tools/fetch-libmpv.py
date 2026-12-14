@@ -65,10 +65,16 @@ def fetch(flavor: str, rid: str, artifact: dict, local_dir: Path | None, mirror:
         staged = work / "staged"
         staged.mkdir()
         with zipfile.ZipFile(archive) as zf:
-            for name, expected in artifact["files"].items():
-                with zf.open(name) as src, (staged / name).open("wb") as dst:
+            headers = {name for name in zf.namelist() if name.startswith("include/mpv/") and name.endswith(".h")}
+            changed = headers ^ LOCK["headers"].keys()
+            if changed:
+                raise ValueError(f"Public headers in {archive.name} differ from tools/libmpv.lock.json: {sorted(changed)}")
+            for name, expected in (artifact["files"] | LOCK["headers"]).items():
+                target = staged / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(name) as src, target.open("wb") as dst:
                     shutil.copyfileobj(src, dst)
-                verify(staged / name, expected)
+                verify(target, expected)
 
         provenance = {k: LOCK[k] for k in ("repository", "commit", "runId", "version")}
         provenance.update(flavor=flavor, rid=rid, artifact=artifact)

@@ -3,6 +3,13 @@
   "commit": "1eab28e7b5adab874dbe3dc5bb3883ec34be3d94",
   "runId": 45766078513,
   "version": "0.42.1-dev.232.g1eab28e7b.1",
+  "headers": {
+    "include/mpv/client.h": "ba4e134b75ad48ccda90c56292b04a5222b815795682bfb946300ab6edbbb12a",
+    "include/mpv/render.h": "56952833d52fd6e8ac699c06b34ae87a219e4f80e592cafbd18422734ccbd51e",
+    "include/mpv/render_d3d11.h": "7b880453ee3c780b0d0f1c3f8ecaa1d23b289522f4c687e6857c8475f4a3f6fb",
+    "include/mpv/render_gl.h": "48662c0ed9872a14dd9e1684105c97f69f94a0414709c254c5d372adc41d2e69",
+    "include/mpv/stream_cb.h": "188e58b6d14383e15a5dffdc4ecebbdfbf2e412b9c099ff21b571f747a8ce32d"
+  },
   "runtimes": {
     "win-x64": {
       "LGPL": {

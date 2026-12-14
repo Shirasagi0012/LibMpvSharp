@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the raw C# bindings from the public headers in the mpv submodule."""
+"""Generate the raw C# bindings from a verified libmpv build's public headers."""
 
+import hashlib
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -8,9 +10,23 @@ from tempfile import TemporaryDirectory
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-HEADER_DIR = REPO_ROOT / "mpv" / "include" / "mpv"
 OUTPUT_DIR = REPO_ROOT / "LibMpv.Interop" / "Generated"
 RESPONSE_FILE = "tools/bindings/clangsharp.rsp"
+
+
+def find_headers() -> list[Path]:
+    lock = json.loads((REPO_ROOT / "tools/libmpv.lock.json").read_text(encoding="utf-8"))
+    # All locked builds ship the same headers. Use one complete, matching set.
+    for rid, flavors in lock["runtimes"].items():
+        for flavor in flavors:
+            stage = REPO_ROOT / "artifacts/native" / flavor / rid
+            headers = {stage / name: digest for name, digest in lock["headers"].items()}
+            if headers and all(
+                path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+                for path, digest in headers.items()
+            ):
+                return sorted(headers)
+    raise SystemExit("Missing or outdated libmpv headers. Run: python tools/fetch-libmpv.py --rid win-x64")
 
 
 def verify_exports(headers: list[Path], native_methods: Path) -> int:
@@ -30,10 +46,7 @@ def verify_exports(headers: list[Path], native_methods: Path) -> int:
 
 
 def main() -> None:
-    if not (HEADER_DIR / "client.h").is_file():
-        raise FileNotFoundError("mpv headers are missing. Run git submodule update --init.")
-
-    headers = sorted(HEADER_DIR.glob("*.h"))
+    headers = find_headers()
     resource_dir = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
 
     with TemporaryDirectory(prefix="libmpv-interop-") as temporary_dir:
@@ -42,7 +55,7 @@ def main() -> None:
             "dotnet", "tool", "run", "ClangSharpPInvokeGenerator", "--",
             f"@{RESPONSE_FILE}",
             "-rd", resource_dir,
-            "-F", str(HEADER_DIR),
+            "-F", str(headers[0].parent),
             *(argument for header in headers for argument in ("-f", header.name)),
             "-o", str(staging),
         ]
