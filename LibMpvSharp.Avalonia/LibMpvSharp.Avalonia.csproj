@@ -12,5 +12,6 @@
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Skia" />
     <PackageReference Include="Vortice.Direct3D11" />
+    <InternalsVisibleTo Include="LibMpvSharp.Avalonia.Tests" />
   </ItemGroup>
 </Project>

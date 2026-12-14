@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Platform;
+using Avalonia.Platform;
 using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -73,6 +75,7 @@ public sealed class MpvVideoView : Control
         Math.Max(1, (int)Math.Round(Bounds.Width * (_root?.RenderScaling ?? 1))),
         Math.Max(1, (int)Math.Round(Bounds.Height * (_root?.RenderScaling ?? 1))));
     internal bool IsX11 => _root?.TryGetPlatformHandle()?.HandleDescriptor == "XID";
+    internal bool IsWayland => _root?.PlatformImpl?.TryGetFeature<IWaylandOptionsToplevelImplFeature>() != null;
     internal Compositor Compositor => ElementComposition.GetElementVisual(this)?.Compositor
         ?? throw new PlatformNotSupportedException("The window has no compositor.");
 
