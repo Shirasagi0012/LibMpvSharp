@@ -10,8 +10,8 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parent.parent
-COMMIT = "a3417cae7c8fcb1823a040ce227fcfcd7edb0522"
-VERSION = "12.2.0-a3417ca"
+COMMIT = "0ffea30736862cfc50621230e40fd28de99b4eb3"
+VERSION = "12.2.0-0ffea30"
 
 
 def main():

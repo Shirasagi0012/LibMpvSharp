@@ -61,7 +61,7 @@ resumes playback and detaches the view.
 ## Build and Run
 
 On the `avalonia-hdr` branch the Avalonia projects use desktop packages built from HdrPort commit
-`a3417cae7c8fcb1823a040ce227fcfcd7edb0522`. With the .NET 11 SDK installed, prepare the local
+`0ffea30736862cfc50621230e40fd28de99b4eb3`. With the .NET 11 SDK installed, prepare the local
 Avalonia feed from a checkout containing that commit:
 
 ```sh
